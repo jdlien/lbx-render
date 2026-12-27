@@ -1,0 +1,52 @@
+[package]
+name = "lbx-render"
+version = "0.12.0"
+edition = "2021"
+rust-version = "1.90"
+# The code is MIT. OFL-1.1 is for the fonts in `fonts`.
+license = "MIT AND OFL-1.1"
+description = "Draws Brother P-touch .lbx labels as SVG, laid out the way P-touch Editor does it"
+repository = "https://github.com/jdlien/lbx-render"
+exclude = [".github", "fuzz", "tests"]
+
+[features]
+default = ["system-fonts", "tiff", "nimbus"]
+# Pictures stored as TIFF. P-touch Editor turns those into BMP, so no label should have one. Without
+# this they give a warning.
+tiff = ["image/tiff"]
+# Nimbus Sans, 56 KB, to stand in for Helsinki where P-touch Editor isn't installed. Without this
+# it's Arial.
+nimbus = []
+# `SystemFonts`: P-touch Editor's own fonts where installed, then the system's.
+system-fonts = ["dep:fontdb"]
+# The `lbx2svg` program, with PNG output.
+cli = ["system-fonts", "dep:resvg"]
+
+[dependencies]
+base64 = "0.22"
+flate2 = "1"
+fontdb = { version = "0.23", optional = true }
+# Blaze Viewer ships these versions of harfrust and skrifa. Move together or it carries two copies.
+harfrust = "0.5"
+image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png"] }
+qrcode = { version = "0.14", default-features = false }
+# Without `raster-images` resvg leaves pictures out and says nothing.
+resvg = { version = "0.47", default-features = false, features = ["raster-images"], optional = true }
+roxmltree = "0.21"
+skrifa = "0.40"
+zip = { version = "9.8", default-features = false, features = ["deflate-flate2"] }
+
+[dev-dependencies]
+resvg = { version = "0.47", default-features = false, features = ["raster-images"] }
+zip = { version = "9.8", default-features = false, features = ["deflate-flate2"] }
+
+[[bin]]
+name = "lbx2svg"
+required-features = ["cli"]
+
+[profile.release]
+opt-level = 2
+
+[[example]]
+name = "draw"
+required-features = ["system-fonts"]

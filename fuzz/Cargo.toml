@@ -1,0 +1,27 @@
+[package]
+name = "lbx-render-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+lbx-render = { path = "..", default-features = false }
+zip = { version = "9.8", default-features = false, features = ["deflate-flate2"] }
+
+[[bin]]
+name = "label"
+path = "fuzz_targets/label.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "artwork"
+path = "fuzz_targets/artwork.rs"
+test = false
+doc = false
+
+[workspace]

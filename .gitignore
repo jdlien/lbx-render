@@ -1,0 +1,6 @@
+target/
+.DS_Store
+# What fuzzing finds
+/fuzz/artifacts/
+/fuzz/corpus/
+/fuzz/target/

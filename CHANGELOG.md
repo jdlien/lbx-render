@@ -1,0 +1,55 @@
+# Changelog
+
+Until 1.0, a new minor version can change the interface.
+
+## 0.12.0
+- Without P-touch Editor, Nimbus Sans stands in for Helsinki, not Arial. It's closer, and comes with the crate: 56 KB, as the feature `nimbus`, on by default. The fonts are under the SIL Open Font License.
+- `FontSource::find_other` can give another substitute for letters the first one lacks.
+
+## 0.11.1
+- Stand-ins for Helsinki are no longer kerned, so letters land where Helsinki's do.
+
+## 0.11.0
+- Text along a circle or an ellipse.
+
+## 0.10.0
+- POSTNET and Intelligent Mail.
+- Documentation for every public type.
+- Automatic tests on macOS, Windows and Linux.
+
+## 0.9.0
+- Arrowheads are drawn. Before, they were left out without a warning.
+- Letters with an outline, shadow or surround are closer to P-touch Editor's in print.
+- QR codes keep their clear margin whatever the label says.
+- `tests/made`: 167 labels made up for testing, with P-touch Editor's prints of them.
+- Smaller: only the picture decoders that labels need. TIFF is the feature `tiff`, on by default.
+
+## 0.8.0
+- PDF417, standard and truncated.
+- Barcodes sit where the label anchors them in their box.
+
+## 0.7.1
+- Plainer comments. No changes to the code.
+
+## 0.7.0
+- DataMatrix.
+- A backslash in the data of a barcode starts an escape, as in P-touch Editor. QR codes and Code 128 used to hold the backslash itself.
+- Landscape labels no longer have their left and right margins swapped.
+
+## 0.6.0
+- Dates and times. `Label::to_svg_at` takes the current time, and `Drawing::shows_now` says if it was used.
+- Text that shrinks to its box starts from its original size.
+
+## 0.5.1
+- Borders and clip art on Windows.
+- Tables, characters and all dot patterns.
+
+## 0.5.0
+- Borders, clip art and symbols, where P-touch Editor is installed.
+- Turned objects.
+
+## 0.4.0
+- Barcodes: Code 128, GS1-128, Code 39, Codabar, ITF, EAN, UPC, ISBN and the parcel code.
+
+## 0.1.0 to 0.3.0
+- Text, shapes, pictures and QR codes.
