@@ -371,6 +371,23 @@ impl Canvas<'_> {
             Vertical::Center => (r.y + r.h / 2.0).floor() - (layout.height / 2.0).floor(),
             Vertical::Bottom => r.y + r.h - layout.height,
         };
+        if !t.fixed {
+            // Wrapped text keeps the width of its box, and only gets taller.
+            let (w, h) = if t.wrap {
+                (r.w, layout.height.max(r.h))
+            } else if layout.width > 0.0 {
+                (up(layout.width) + 2.0 * EDGE, layout.height)
+            } else {
+                (0.0, layout.height)
+            };
+            let x = match t.horizontal {
+                Horizontal::Center => (r.x + r.w / 2.0).floor() - (w / 2.0).floor(),
+                Horizontal::Right => r.x + r.w - w,
+                _ => r.x,
+            };
+            let y = if t.wrap { r.y } else { y };
+            self.taken = Some(Rect { x, y, w, h });
+        }
         // The widest line is centred in the box, and the others on it.
         let middle = (r.x + r.w / 2.0).floor() - (layout.width / 2.0).floor();
         for (line, m) in &layout.lines {
@@ -437,6 +454,20 @@ impl Canvas<'_> {
             Vertical::Center => r.x + r.w / 2.0 + columns.width / 2.0,
             Vertical::Bottom => r.x + columns.width,
         };
+        if !t.fixed {
+            let (w, h) = (columns.width, columns.length + 2.0 * EDGE);
+            let y = match t.horizontal {
+                Horizontal::Center => r.y + (r.h - h) / 2.0,
+                Horizontal::Right => r.y + r.h - h,
+                _ => r.y,
+            };
+            self.taken = Some(Rect {
+                x: right - w,
+                y,
+                w,
+                h,
+            });
+        }
         for c in &columns.all {
             let mut y = match t.horizontal {
                 Horizontal::Center => (r.y + r.h / 2.0).floor() - (c.length / 2.0).floor(),

@@ -89,16 +89,24 @@ fn expected(path: &Path) -> Dots {
     }
 }
 
-/// Draws a label as it's printed, in a picture as large as the expected one.
+/// Draws a label as it's printed, in a picture as large as the expected one. It has to be that large
+/// anyway, but for rounding.
 fn drawn(label: &Path, like: &Dots) -> (Dots, Vec<Warning>) {
-    let d = Label::parse(&std::fs::read(label).unwrap())
-        .unwrap()
-        .to_svg(&Liberation, Mode::Print);
+    let label_data = Label::parse(&std::fs::read(label).unwrap()).unwrap();
+    let d = label_data.to_svg(&Liberation, Mode::Print);
     let tree = usvg::Tree::from_str(&d.svg, &Default::default()).unwrap();
-    let dpi = [180.0, 300.0, 360.0]
-        .into_iter()
-        .min_by_key(|dpi| (d.width_mm / 25.4 * dpi).round().abs_diff_from(like.width))
-        .unwrap();
+    let dpi = match label_data.paper.printer.as_deref() {
+        Some("Brother QL-550") => 300.0,
+        Some("Brother PT-9500PC") => 360.0,
+        _ => 180.0,
+    };
+    for (mm, dots) in [(d.width_mm, like.width), (d.height_mm, like.height())] {
+        let ours = mm / 25.4 * dpi;
+        assert!(
+            (ours - dots as f64).abs() < 1.5,
+            "{label:?}: {ours} dots, not {dots}"
+        );
+    }
     let scale = (dpi / 25.4 * d.width_mm) as f32 / tree.size().width();
     let mut pixels = tiny_skia::Pixmap::new(like.width as u32, like.height() as u32).unwrap();
     pixels.fill(tiny_skia::Color::WHITE);
@@ -107,16 +115,6 @@ fn drawn(label: &Path, like: &Dots) -> (Dots, Vec<Warning>) {
     let ink = pixels.pixels().iter().map(|p| p.red() < 128).collect();
     let width = like.width;
     (Dots { width, ink }, d.warnings)
-}
-
-trait Difference {
-    fn abs_diff_from(self, other: usize) -> usize;
-}
-
-impl Difference for f64 {
-    fn abs_diff_from(self, other: usize) -> usize {
-        (self as usize).abs_diff(other)
-    }
 }
 
 #[test]

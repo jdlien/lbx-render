@@ -30,7 +30,7 @@ fn label(objects: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
 fn xml(objects: &str) -> String {
     format!(
         r##"<?xml version="1.0"?><pt:document xmlns:pt="p" xmlns:style="s" xmlns:text="t" xmlns:draw="d" xmlns:image="i" xmlns:barcode="b">
-        <pt:body><style:sheet><style:paper width="68pt" height="100pt" marginLeft="8.4pt" marginTop="5.6pt" marginRight="8.4pt" marginBottom="5.6pt" orientation="landscape" paperColor="#FFFFFF" printerName="Brother PT-P710BT"/>
+        <pt:body><style:sheet><style:paper width="68pt" height="100pt" marginLeft="8.4pt" marginTop="5.6pt" marginRight="8.4pt" marginBottom="5.6pt" orientation="landscape" autoLength="false" paperColor="#FFFFFF" printerName="Brother PT-P710BT"/>
         <pt:objects>{objects}</pt:objects></style:sheet></pt:body></pt:document>"##
     )
 }
@@ -45,6 +45,13 @@ fn zipped(xml: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
         zip.write_all(data).unwrap();
     }
     zip.finish().unwrap().into_inner()
+}
+
+/// The same label, as long as what's on it. The file says a metre.
+fn automatic(objects: &str) -> String {
+    xml(objects)
+        .replace(r#"autoLength="false""#, r#"autoLength="true""#)
+        .replace(r#"height="100pt""#, r#"height="2834.4pt""#)
 }
 
 fn frame(x: f64, y: f64, w: f64, h: f64, extra: &str) -> String {
@@ -118,6 +125,75 @@ fn landscape_turns_the_paper_and_its_margins() {
             h: 512.0
         }
     );
+}
+
+/// A label's length on screen, in points. It's the same in print.
+fn length(xml: &str) -> f64 {
+    let bytes = zipped(xml, &[]);
+    let [screen, print] = [Mode::Screen, Mode::Print].map(|m| draw(&bytes, m).width_mm);
+    assert_eq!(screen, print);
+    (screen / 25.4 * 720.0).round() / 10.0
+}
+
+fn square(x: f64, w: f64) -> String {
+    let style = frame(x, 14.0, w, 30.0, "");
+    format!(
+        r##"<draw:rect>{style}<pt:pen style="INSIDEFRAME" widthX="1pt" color="#000000"/></pt:objectStyle><draw:rectStyle shape="RECTANGLE"/></draw:rect>"##
+    )
+}
+
+#[test]
+fn an_automatic_length_ends_after_the_last_object() {
+    // The gap before the first object comes again at the end.
+    assert_eq!(length(&automatic(&square(10.0, 30.0))), 50.0);
+    assert_eq!(length(&automatic(&square(5.6, 30.0))), 41.2);
+    let two = square(10.0, 30.0) + &square(50.0, 25.0);
+    assert_eq!(length(&automatic(&two)), 85.0);
+    // Not if the length is fixed.
+    assert_eq!(length(&xml(&two)), 100.0);
+    // Tape is automatic if the file doesn't say. A sheet never is.
+    let unsaid = automatic(&two).replace(r#"autoLength="true""#, "");
+    assert_eq!(length(&unsaid), 85.0);
+    let sheet = automatic(&two).replace("PT-P710BT", "PJ-883");
+    assert_eq!(length(&sheet), 2834.4);
+    // Some printers can't cut that short.
+    let roll = automatic(&two).replace("PT-P710BT", "QL-820NWB");
+    assert_eq!(length(&roll), 85.0);
+    let roll = automatic(&square(5.6, 5.0)).replace("PT-P710BT", "QL-820NWB");
+    assert_eq!(length(&roll), 36.0);
+}
+
+#[test]
+fn an_automatic_length_without_contents_is_an_inch_and_a_margin() {
+    let line = format!(
+        r##"<draw:poly>{}<pt:pen style="INSIDEFRAME" widthX="1pt" color="#000000"/></pt:objectStyle><draw:polyStyle shape="LINE"><draw:polyLinePoints points="20pt,30pt 90pt,30pt"/></draw:polyStyle></draw:poly>"##,
+        frame(20.0, 30.0, 70.0, 0.0, "")
+    );
+    for nothing in ["", &line, &text("", 12.0, "FREE", "LEFT", "")] {
+        assert_eq!(length(&automatic(nothing)), 77.6, "{nothing}");
+    }
+}
+
+#[test]
+fn an_automatic_length_counts_what_is_not_drawn() {
+    let last = |object: &str| automatic(&(square(5.6, 20.0) + object));
+    let code = format!(
+        r##"<barcode:barcode>{}</pt:objectStyle><barcode:barcodeStyle protocol="MAXICODE"/><pt:data>1</pt:data></barcode:barcode>"##,
+        frame(100.0, 10.0, 80.0, 77.0, "")
+    );
+    let cable = format!(
+        "<cable:cable>{}</pt:objectStyle></cable:cable>",
+        frame(100.0, 10.0, 80.0, 40.0, "")
+    );
+    let border = format!(
+        r##"<draw:frame>{}<pt:pen style="INSIDEFRAME" widthX="1pt" color="#000000"/></pt:objectStyle><draw:frameStyle category="NOSUCH" style="1"/></draw:frame>"##,
+        frame(100.0, 10.0, 80.0, 40.0, "")
+    );
+    for object in [code, cable, border] {
+        let xml = last(&object).replace("<pt:document ", r#"<pt:document xmlns:cable="c" "#);
+        assert_eq!(length(&xml), 185.6, "{object}");
+        assert_ne!(draw(&zipped(&xml, &[]), Mode::Screen).warnings, []);
+    }
 }
 
 #[test]

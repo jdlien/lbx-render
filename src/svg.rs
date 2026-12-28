@@ -71,14 +71,23 @@ impl Label {
             dpi: crate::printer::dpi(self.paper.printer.as_deref()),
             printing: mode == Mode::Print,
             on_curve: false,
+            taken: None,
             now,
             shows_now: false,
             grey: self.paper.monochrome && mode == Mode::Print,
             pixels: MAX_LABEL_PIXELS,
             dashes: MAX_DASHES,
         };
+        let mut spaces = Vec::with_capacity(self.objects.len());
+        for o in &self.objects {
+            spaces.push(c.object(o));
+        }
+        let sheet = self.paper.fitted(&spaces, c.dpi);
+        // What's behind the objects needs the paper's length, so it's drawn after them.
+        let front = std::mem::replace(&mut c.out, Limited::new(MAX_SVG_BYTES));
+        c.full = false;
         if let Some(b) = &self.background {
-            let area = self.paper.printable;
+            let area = sheet.printable;
             let Rect { x, y, w, h } = c.reach(area);
             if let Some(paint) = c.paint(b.fill, false, area) {
                 c.put(format_args!(
@@ -86,11 +95,11 @@ impl Label {
                 ));
             }
         }
-        c.objects(&self.objects);
+        c.out.text.push_str(&front.text);
         let more = c.more_warnings.then_some(Warning::More);
 
-        let Paper { width, height, .. } = &self.paper;
-        let p = c.reach(self.paper.printable);
+        let Paper { width, height, .. } = &sheet;
+        let p = c.reach(sheet.printable);
         let body = match mode {
             Mode::Screen => c.out.text,
             Mode::Print => format!(
@@ -133,6 +142,8 @@ pub(crate) struct Canvas<'f> {
     printing: bool,
     /// Letters are being put along a curve.
     pub on_curve: bool,
+    /// The space that text or a barcode takes, before it's turned, if that isn't its frame.
+    pub taken: Option<Rect>,
     /// For dates that show it, if it's known.
     now: Option<DateTime>,
     shows_now: bool,
@@ -407,48 +418,61 @@ impl Canvas<'_> {
         }
     }
 
-    fn objects(&mut self, objects: &[Object]) {
-        for o in objects {
-            if o.flipped {
-                self.warn(Warning::Approximate(Approximation::Mirrored));
-            }
-            if self.full {
-                return;
-            }
-            // The frame is where an object ends up, so what's in it is laid out for a frame turned
-            // back.
-            let turn = Turn::nearest(o.angle);
-            let r = turn.back(o.frame);
-            match &o.kind {
-                Kind::Text(t) => self.turned(turn, r, |c| c.text(t, r)),
-                Kind::Curved(t) => self.turned(turn, r, |c| c.curved_text(t)),
-                Kind::Date(d) => {
-                    self.shows_now |= d.at_printing && self.now.is_some();
-                    let mut t = d.text.clone();
-                    let words = d.text(self.now);
-                    t.runs.iter_mut().for_each(|run| run.1.clone_from(&words));
-                    self.turned(turn, r, |c| c.text(&t, r));
-                }
-                Kind::Picture(p) => {
-                    let area = turn.back(p.area);
-                    self.turned(turn, area, |c| c.picture(p, area));
-                }
-                Kind::Barcode(b) => self.barcode(b, o.frame, turn),
-                Kind::Frame(f) if f.is_fancy() => self.turned(turn, r, |c| c.frame(f, o.pen, r)),
-                Kind::Clipart(p) => self.turned(turn, r, |c| c.clipart(p, o.pen, r)),
-                Kind::Table(t) => self.turned(turn, r, |c| c.table(t, o.pen, r)),
-                Kind::Character(p) => self.turned(turn, r, |c| c.character(p, o.pen, r)),
-                Kind::Symbol { font, code } => self.turned(turn, r, |c| {
-                    c.symbol((font, *code), Fit::Line, o.pen, r, Missing::Symbol)
-                }),
-                // The rest fill their frame the same way at any angle.
-                Kind::Frame(f) => self.frame(f, o.pen, o.frame),
-                Kind::Rectangle { .. } | Kind::Ellipse | Kind::Line { .. } => self.shape(o),
-                Kind::Group(inner) => self.objects(inner),
-                Kind::Oversize => self.not_drawn(Missing::Remainder),
-                Kind::Other(what) => self.not_drawn(Missing::from_element(what)),
-            }
+    /// Draws an object, and says what space it takes. That's its frame, drawn or not, but text and
+    /// barcodes can take more or less.
+    fn object(&mut self, o: &Object) -> Rect {
+        if o.flipped {
+            self.warn(Warning::Approximate(Approximation::Mirrored));
         }
+        if self.full {
+            return o.frame;
+        }
+        self.taken = None;
+        // The frame is where an object ends up, so what's in it is laid out for a frame turned
+        // back.
+        let turn = Turn::nearest(o.angle);
+        let r = turn.back(o.frame);
+        match &o.kind {
+            Kind::Text(t) => self.turned(turn, r, |c| c.text(t, r)),
+            Kind::Curved(t) => self.turned(turn, r, |c| c.curved_text(t)),
+            Kind::Date(d) => {
+                self.shows_now |= d.at_printing && self.now.is_some();
+                let mut t = d.text.clone();
+                let words = d.text(self.now);
+                t.runs.iter_mut().for_each(|run| run.1.clone_from(&words));
+                self.turned(turn, r, |c| c.text(&t, r));
+            }
+            Kind::Picture(p) => {
+                let area = turn.back(p.area);
+                self.turned(turn, area, |c| c.picture(p, area));
+            }
+            Kind::Barcode(b) => {
+                self.barcode(b, o.frame, turn);
+                // Codes turn within the space they take.
+                return self.taken.take().unwrap_or(o.frame);
+            }
+            Kind::Frame(f) if f.is_fancy() => self.turned(turn, r, |c| c.frame(f, o.pen, r)),
+            Kind::Clipart(p) => self.turned(turn, r, |c| c.clipart(p, o.pen, r)),
+            Kind::Table(t) => self.turned(turn, r, |c| c.table(t, o.pen, r)),
+            Kind::Character(p) => self.turned(turn, r, |c| c.character(p, o.pen, r)),
+            Kind::Symbol { font, code } => self.turned(turn, r, |c| {
+                c.symbol((font, *code), Fit::Line, o.pen, r, Missing::Symbol)
+            }),
+            // The rest fill their frame the same way at any angle.
+            Kind::Frame(f) => self.frame(f, o.pen, o.frame),
+            Kind::Rectangle { .. } | Kind::Ellipse | Kind::Line { .. } => self.shape(o),
+            Kind::Group(inner) => {
+                for o in inner {
+                    self.object(o);
+                }
+                self.taken = None;
+            }
+            Kind::Oversize => self.not_drawn(Missing::Remainder),
+            Kind::Other(what) => self.not_drawn(Missing::from_element(what)),
+        }
+        self.taken
+            .take()
+            .map_or(o.frame, |space| turn.place(space, r))
     }
 }
 
@@ -469,6 +493,24 @@ impl Turn {
             2 => Turn::Half,
             3 => Turn::Left,
             _ => Turn::None,
+        }
+    }
+    /// Where `space` ends up when `r` is turned, and keeps its top left corner.
+    fn place(self, space: Rect, r: Rect) -> Rect {
+        let (left, top) = (space.x - r.x, space.y - r.y);
+        let (right, bottom) = (r.w - left - space.w, r.h - top - space.h);
+        let (x, y) = match self {
+            Turn::None => (left, top),
+            Turn::Right => (bottom, left),
+            Turn::Half => (right, bottom),
+            Turn::Left => (top, right),
+        };
+        let Rect { w, h, .. } = self.back(space);
+        Rect {
+            x: r.x + x,
+            y: r.y + y,
+            w,
+            h,
         }
     }
     /// The size something has before it's turned, at the same top left corner.

@@ -189,7 +189,13 @@ impl Canvas<'_> {
         };
         let with_digits = b.human_readable && turn.back(frame).h >= LOWEST_WITH_DIGITS;
         let start = grid.start(b, with_digits);
-        let w = 2.0 * start + code.width * grid.module;
+        // These have some room after the last bar, too.
+        let after = match b.protocol.as_str() {
+            "UPCE" => 2.0,
+            "ISBN2" | "ISBN5" => 1.0,
+            _ => 0.0,
+        };
+        let w = 2.0 * start + (code.width + after) * grid.module;
         let r = self.anchored(place, w, r.h);
         self.turned(turn, r, |c| {
             c.linear(b, &code, &grid, r, start, with_digits);
@@ -473,22 +479,40 @@ impl Canvas<'_> {
     }
 
     /// Where a code of this size goes, before it's turned. It can be larger than its box.
-    fn anchored(&self, p: Place, w: f64, h: f64) -> Rect {
+    fn anchored(&mut self, p: Place, w: f64, h: f64) -> Rect {
         let size = Rect { w, h, ..p.frame };
         let turned = p.turn.back(size);
         let dot = 720.0 / self.dpi;
+        let printing = self.is_printing();
         // Rounded only once, from the exact box. A code as large as its box fills that.
         let start = |from: f64, room: f64, part: f64, (at, all): (f64, f64), size: f64| {
             let v = from + (room - size) * part;
             if (all - size).abs() < 1e-6 {
                 at
-            } else if self.is_printing() {
+            } else if printing {
                 (v / dot + 0.5 + 1e-6).floor() * dot
             } else {
                 v
             }
         };
         let (e, f) = (p.exact, p.frame);
+        // Not on dots, so that the label's length is the same on screen and in print.
+        let space = |all: f64, (exact, on_dots): (f64, f64), part: f64, size: f64| {
+            let size = if (size - on_dots).abs() < 1e-6 {
+                exact
+            } else {
+                size
+            };
+            (all + (exact - size) * part, size)
+        };
+        let across = space(e.x, (e.w, f.w), p.anchor.0, turned.w);
+        let down = space(e.y, (e.h, f.h), p.anchor.1, turned.h);
+        self.taken = Some(Rect {
+            x: across.0,
+            y: down.0,
+            w: across.1,
+            h: down.1,
+        });
         Rect {
             x: start(e.x, e.w, p.anchor.0, (f.x, f.w), turned.w),
             y: start(e.y, e.h, p.anchor.1, (f.y, f.h), turned.h),

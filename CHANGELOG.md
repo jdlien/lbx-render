@@ -2,6 +2,10 @@
 
 Until 1.0, a new minor version can change the interface.
 
+## 0.12.1
+- Labels with an automatic length are as long as what's on them. They were as long as the file says, which is often a whole metre. `Paper::auto_length` tells which labels those are, and `Drawing` has the real size.
+- UPC-E and ISBN codes take one or two more bars' room, as in P-touch Editor. That moves them a little if they aren't fixed at the left.
+
 ## 0.12.0
 - Without P-touch Editor, Nimbus Sans stands in for Helsinki, not Arial. It's closer, and comes with the crate: 56 KB, as the feature `nimbus`, on by default. The fonts are under the SIL Open Font License.
 - `FontSource::find_other` can give another substitute for letters the first one lacks.

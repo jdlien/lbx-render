@@ -30,6 +30,11 @@ pub struct Paper {
     pub height: f64,
     /// The part the printer can reach: the paper minus its margins.
     pub printable: Rect,
+    /// Read along the tape, so its length is `width`. If not, it's `height`.
+    pub landscape: bool,
+    /// The label ends where its contents do. The length here is what the file has, which is often a
+    /// whole metre: [`Drawing`](crate::Drawing) has the real one.
+    pub auto_length: bool,
     pub color: Color,
     /// What the printer leaves on it.
     pub ink: Color,

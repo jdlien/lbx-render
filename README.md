@@ -44,6 +44,7 @@ for warning in &drawing.warnings {
 ```
 
 - **Fonts:** `SystemFonts` finds the installed ones. To bring your own, implement `FontSource`.
+- **Size:** take it from the `Drawing`. A label with an automatic length says nothing useful about it in the file.
 - **Dates:** a label can show the day it's printed. `to_svg_at` takes the time from you, and `Drawing::shows_now` says if it was used.
 - **Turning the SVG into pixels:** [resvg](https://github.com/linebender/resvg) works well. Turn on its `raster-images` feature, or pictures are left out without an error.
 
@@ -58,6 +59,7 @@ for warning in &drawing.warnings {
 
 | | |
 |---|---|
+| **Size** | lengths that are fixed, or automatic: as long as what's on the label |
 | **Text** | sizes, bold, italics, underlines, outline, shadow, surround, alignment, wrapping, shrinking and stretching to a box, vertical text, text along a circle, dates and times |
 | **Barcodes** | QR, DataMatrix, PDF417, Code 128, GS1-128, Code 39, Codabar, ITF, EAN, UPC, ISBN, POSTNET, Intelligent Mail |
 | **Shapes** | rectangles, ellipses, lines, arrows, polygons, dashes, dot patterns, tables, groups |
@@ -68,7 +70,7 @@ for warning in &drawing.warnings {
 
 ## How close it is
 
-[`tests/made`](tests/made) has 195 labels made up for this purpose, each beside P-touch Editor's own print of it. `cargo test` draws them all again and compares them dot by dot. In 179 of them, at least 99% of the ink is within one dot, and the worst reaches 85%.
+[`tests/made`](tests/made) has 218 labels made up for this purpose, each beside P-touch Editor's own print of it. `cargo test` draws them all again and compares their sizes and every dot. In 202 of them, at least 99% of the ink is within one dot, and the worst reaches 85%.
 
 Known differences:
 

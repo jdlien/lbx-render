@@ -2,6 +2,7 @@
 
 use crate::archive::{self, Archive, Error};
 use crate::date::DateTime;
+use crate::length::METRE;
 use crate::limits::*;
 use crate::model::*;
 use roxmltree::Node;
@@ -63,9 +64,17 @@ fn read_paper(p: Node, landscape: bool) -> Result<Paper, Error> {
     if w <= 0.0 || h <= 0.0 {
         return Err(Error::Xml("the paper has no size".into()));
     }
+    let printer = p.attribute("printerName").map(name);
+    let auto_length = match p.attribute("autoLength") {
+        Some(v) => v == "true",
+        // Tape is, if the file doesn't say.
+        None => crate::printer::is_tape(printer.as_deref()) || w.max(h) >= METRE,
+    };
     Ok(Paper {
         width: w,
         height: h,
+        landscape,
+        auto_length: auto_length && crate::printer::shortest(printer.as_deref()).is_some(),
         printable: Rect {
             x: left,
             y: top,
@@ -75,7 +84,7 @@ fn read_paper(p: Node, landscape: bool) -> Result<Paper, Error> {
         color: color(p.attribute("paperColor"), Color::WHITE),
         ink: color(p.attribute("paperInk"), Color::BLACK),
         monochrome: p.attribute("monochromeDisplay") != Some("false"),
-        printer: p.attribute("printerName").map(name),
+        printer,
     })
 }
 

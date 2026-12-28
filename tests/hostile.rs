@@ -119,6 +119,19 @@ fn odd_values_are_survived() {
 }
 
 #[test]
+fn an_automatic_length_is_never_negative() {
+    let auto = |s: &str| s.replace("<style:paper ", r#"<style:paper autoLength="true" "#);
+    for margin in ["-400000pt", "-1pt", "0pt", "400000pt"] {
+        let xml = auto(LABEL)
+            .replace("8.4pt", margin)
+            .replace("5.6pt", margin)
+            .replace(r#"x="1pt""#, r#"x="-90pt""#)
+            .replace(r#"x="10pt""#, r#"x="-900pt""#);
+        assert!(survives(&zipped(xml.as_bytes(), &bmp())), "{margin}");
+    }
+}
+
+#[test]
 fn damaged_bytes_are_survived() {
     let mut r = Random(0x9e37_79b9_7f4a_7c15);
     for _ in 0..1500 {

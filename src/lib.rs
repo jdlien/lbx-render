@@ -25,6 +25,7 @@ mod datamatrix;
 mod date;
 mod font;
 mod frame;
+mod length;
 mod limits;
 mod linear;
 mod model;
