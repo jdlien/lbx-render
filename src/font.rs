@@ -1,6 +1,7 @@
 //! Finding fonts.
 
-use crate::limits::MAX_LOST_LETTERS;
+use crate::limits::{MAX_EMOJI, MAX_LOST_LETTERS};
+use crate::script::script;
 use crate::warning::{tidy, Warning};
 use skrifa::attribute::Style;
 use skrifa::outline::pen::ControlBoundsPen;
@@ -91,6 +92,23 @@ pub fn nimbus_sans(query: &FontQuery) -> Option<FontMatch> {
     })
 }
 
+/// The picture of an emoji. Sizes are fractions of the font size.
+#[derive(Clone, PartialEq)]
+pub struct Emoji {
+    pub png: Vec<u8>,
+    /// From here to the next letter.
+    pub advance: f64,
+    /// Where the picture starts, from the letter's origin.
+    pub left: f64,
+    /// Its upper edge, above the baseline.
+    pub top: f64,
+    pub width: f64,
+    pub height: f64,
+    /// What a line with it needs above the baseline, and below.
+    pub ascent: f64,
+    pub descent: f64,
+}
+
 /// Where fonts come from. Implement it to use a host program's own font store.
 ///
 /// One source can serve several labels at once, on different threads.
@@ -109,6 +127,12 @@ pub trait FontSource: Send + Sync {
         self.find_other(query)
     }
 
+    /// The picture of an emoji, which can be several characters. Without it, emoji are outlines from
+    /// a font that has them, or missing.
+    fn find_emoji(&self, _emoji: &str) -> Option<Emoji> {
+        None
+    }
+
     /// One of P-touch Editor's own drawings, such as `Frame45.rom`, for fancy borders. Without them
     /// those are left out, with a warning.
     fn artwork(&self, _name: &str) -> Option<Arc<dyn AsRef<[u8]> + Send + Sync>> {
@@ -121,8 +145,9 @@ pub(crate) struct Faces<'f> {
     source: &'f dyn FontSource,
     /// By query, and whether it's the other substitute.
     found: HashMap<(FontQuery, bool), Option<FontMatch>>,
-    /// Fonts that letters were taken from, by the query they were for.
-    helpers: Vec<(FontQuery, FontMatch)>,
+    /// Fonts that letters were taken from, by the query and the script they were for.
+    helpers: Vec<(FontQuery, u32, FontMatch)>,
+    emoji: HashMap<String, Option<Arc<Emoji>>>,
     /// Letters that no font has.
     lost: HashSet<(FontQuery, char)>,
     /// Those that have been used, so their warnings have been given.
@@ -135,6 +160,7 @@ impl<'f> Faces<'f> {
             source,
             found: HashMap::new(),
             helpers: vec![],
+            emoji: HashMap::new(),
             lost: HashSet::new(),
             used: HashSet::new(),
         }
@@ -154,11 +180,25 @@ impl<'f> Faces<'f> {
         found.clone()
     }
 
+    pub fn emoji(&mut self, word: &str) -> Option<Arc<Emoji>> {
+        if let Some(known) = self.emoji.get(word) {
+            return known.clone();
+        }
+        if self.emoji.len() >= MAX_EMOJI {
+            return None;
+        }
+        let found = self.source.find_emoji(word).map(Arc::new);
+        self.emoji.insert(word.into(), found.clone());
+        found
+    }
+
     /// The other font that has the most of these letters. `None` if there's none with any.
     pub fn letters(&mut self, query: &FontQuery, mut letters: String) -> Option<FontMatch> {
         letters.retain(|c| !is_invisible(c));
         let mut best: Option<(usize, FontMatch)> = None;
-        let mut known: Vec<FontMatch> = self.helpers_for(query).cloned().collect();
+        let kind = letters.chars().next().map_or(0, script);
+        let known = self.helpers.iter().filter(|h| h.0 == *query && h.1 == kind);
+        let mut known: Vec<FontMatch> = known.map(|h| h.2.clone()).collect();
         let all = letters.chars().count();
         // Letters that none of the fonts so far has.
         let mut rest = letters.clone();
@@ -178,7 +218,7 @@ impl<'f> Faces<'f> {
             let Some(next) = rest.chars().next() else {
                 break;
             };
-            match self.letter(query, next) {
+            match self.letter(query, next, kind) {
                 Some(m) => known.push(m),
                 None => rest.retain(|c| c != next),
             }
@@ -186,13 +226,8 @@ impl<'f> Faces<'f> {
         best.map(|b| b.1)
     }
 
-    fn helpers_for<'a>(&'a self, query: &'a FontQuery) -> impl Iterator<Item = &'a FontMatch> {
-        let known = self.helpers.iter();
-        known.filter(move |(q, _)| q == query).map(|(_, m)| m)
-    }
-
     /// Another font for one letter that none of the helpers has.
-    fn letter(&mut self, query: &FontQuery, letter: char) -> Option<FontMatch> {
+    fn letter(&mut self, query: &FontQuery, letter: char, kind: u32) -> Option<FontMatch> {
         let key = (query.clone(), letter);
         if self.lost.len() >= MAX_LOST_LETTERS || self.lost.contains(&key) {
             return None;
@@ -202,7 +237,7 @@ impl<'f> Faces<'f> {
             self.lost.insert(key);
             return None;
         };
-        self.helpers.push((query.clone(), m.clone()));
+        self.helpers.push((query.clone(), kind, m.clone()));
         Some(m)
     }
 
@@ -353,17 +388,193 @@ mod system {
 
     const NARROW: [&str; 2] = ["Arial Narrow", "Liberation Sans Narrow"];
 
-    /// Where to look for a letter that a font lacks.
-    const HELPERS: [&str; 15] = [
+    /// Where to look for a letter that a font lacks, by script: on a Mac, where they're the ones that
+    /// P-touch Editor takes, on Windows, and on Linux.
+    fn helpers(letter: char) -> [&'static [&'static str]; 3] {
+        match u32::from(letter) {
+            // Greek.
+            0x370..=0x3ff | 0x1f00..=0x1fff => [
+                &["Helvetica"],
+                &["Arial", "Segoe UI"],
+                &["Liberation Sans", "DejaVu Sans", "Noto Sans"],
+            ],
+            // Cyrillic.
+            0x400..=0x52f | 0x1c80..=0x1c8f | 0x2de0..=0x2dff | 0xa640..=0xa69f => [
+                &["Verdana", "Helvetica"],
+                &["Verdana", "Segoe UI"],
+                &["Liberation Sans", "DejaVu Sans", "Noto Sans"],
+            ],
+            // Armenian.
+            0x530..=0x58f => [
+                &["Mshtakan"],
+                &["Segoe UI", "Sylfaen"],
+                &["Noto Sans Armenian", "DejaVu Sans"],
+            ],
+            // Hebrew.
+            0x590..=0x5ff | 0xfb1d..=0xfb4f => [
+                &["Arial Hebrew"],
+                &["Arial", "Segoe UI"],
+                &["Noto Sans Hebrew", "Liberation Sans", "DejaVu Sans"],
+            ],
+            // Arabic, and Syriac.
+            0x600..=0x77f | 0x870..=0x8ff | 0xfb50..=0xfdff | 0xfe70..=0xfefc => [
+                &["Arial", "Geeza Pro"],
+                &["Arial", "Segoe UI", "Estrangelo Edessa"],
+                &["Noto Sans Arabic", "DejaVu Sans", "Noto Naskh Arabic"],
+            ],
+            // Devanagari.
+            0x900..=0x97f => [
+                &["Devanagari MT"],
+                &["Nirmala UI"],
+                &["Noto Sans Devanagari", "Lohit Devanagari"],
+            ],
+            // Bengali.
+            0x980..=0x9ff => [
+                &["Bangla Sangam MN"],
+                &["Nirmala UI"],
+                &["Noto Sans Bengali", "Lohit Bengali"],
+            ],
+            // Gurmukhi.
+            0xa00..=0xa7f => [
+                &["Gurmukhi MN"],
+                &["Nirmala UI"],
+                &["Noto Sans Gurmukhi", "Lohit Gurmukhi"],
+            ],
+            // Gujarati.
+            0xa80..=0xaff => [
+                &["Gujarati Sangam MN"],
+                &["Nirmala UI"],
+                &["Noto Sans Gujarati", "Lohit Gujarati"],
+            ],
+            // Odia.
+            0xb00..=0xb7f => [
+                &["Oriya Sangam MN"],
+                &["Nirmala UI"],
+                &["Noto Sans Oriya", "Lohit Odia"],
+            ],
+            // Tamil.
+            0xb80..=0xbff => [
+                &["Tamil Sangam MN"],
+                &["Nirmala UI"],
+                &["Noto Sans Tamil", "Lohit Tamil"],
+            ],
+            // Telugu.
+            0xc00..=0xc7f => [
+                &["Telugu Sangam MN"],
+                &["Nirmala UI"],
+                &["Noto Sans Telugu", "Lohit Telugu"],
+            ],
+            // Kannada.
+            0xc80..=0xcff => [
+                &["Kannada Sangam MN"],
+                &["Nirmala UI"],
+                &["Noto Sans Kannada", "Lohit Kannada"],
+            ],
+            // Malayalam.
+            0xd00..=0xd7f => [
+                &["Malayalam Sangam MN"],
+                &["Nirmala UI"],
+                &["Noto Sans Malayalam", "Lohit Malayalam"],
+            ],
+            // Sinhala.
+            0xd80..=0xdff => [
+                &["Sinhala Sangam MN"],
+                &["Nirmala UI"],
+                &["Noto Sans Sinhala"],
+            ],
+            // Thai.
+            0xe00..=0xe7f => [
+                &["Sukhumvit Set", "Thonburi"],
+                &["Leelawadee UI", "Tahoma"],
+                &["Noto Sans Thai", "Loma"],
+            ],
+            // Lao.
+            0xe80..=0xeff => [&["Lao Sangam MN"], &["Leelawadee UI"], &["Noto Sans Lao"]],
+            // Tibetan.
+            0xf00..=0xfff => [
+                &["Kailasa"],
+                &["Microsoft Himalaya"],
+                &["Noto Serif Tibetan", "Noto Sans Tibetan"],
+            ],
+            // Burmese.
+            0x1000..=0x109f => [
+                &["Myanmar Sangam MN"],
+                &["Myanmar Text"],
+                &["Noto Sans Myanmar"],
+            ],
+            // Georgian.
+            0x10a0..=0x10ff | 0x1c90..=0x1cbf | 0x2d00..=0x2d2f => [
+                &["Menlo", "Helvetica"],
+                &["Segoe UI", "Sylfaen"],
+                &["Noto Sans Georgian", "DejaVu Sans"],
+            ],
+            // Korean.
+            0x1100..=0x11ff | 0x3130..=0x318f | 0xa960..=0xa97f | 0xac00..=0xd7ff => [
+                &["Apple SD Gothic Neo"],
+                &["Malgun Gothic"],
+                &["Noto Sans CJK KR", "Noto Sans KR", "NanumGothic"],
+            ],
+            // Ethiopic.
+            0x1200..=0x139f => [&["Kefa III", "Kefa"], &["Ebrima"], &["Noto Sans Ethiopic"]],
+            // Cherokee, and Canadian syllables.
+            0x13a0..=0x167f => [
+                &["Euphemia UCAS", "Plantagenet Cherokee", "Galvji"],
+                &["Gadugi"],
+                &["Noto Sans Cherokee", "Noto Sans Canadian Aboriginal"],
+            ],
+            // Khmer.
+            0x1780..=0x17ff => [
+                &["Khmer Sangam MN"],
+                &["Leelawadee UI"],
+                &["Noto Sans Khmer"],
+            ],
+            // Mongolian.
+            0x1800..=0x18af => [
+                &["Noto Sans Mongolian"],
+                &["Mongolian Baiti"],
+                &["Noto Sans Mongolian"],
+            ],
+            // Chinese and Japanese. Which of them a text is in shows by which font has all its letters.
+            0x2e80..=0x9fff
+            | 0xf900..=0xfaff
+            | 0xfe30..=0xfe4f
+            | 0xff00..=0xffef
+            | 0x20000..=0x3ffff => [
+                &["AXIS Cond ProN", "Hiragino Sans", "Hiragino Sans GB"],
+                &[
+                    "AXIS Cond ProN",
+                    "Yu Gothic",
+                    "Meiryo",
+                    "MS Gothic",
+                    "Microsoft YaHei",
+                    "Microsoft JhengHei",
+                ],
+                &[
+                    "Noto Sans CJK JP",
+                    "Noto Sans CJK SC",
+                    "Noto Sans JP",
+                    "Noto Sans SC",
+                    "WenQuanYi Zen Hei",
+                ],
+            ],
+            // Emoji, where there are no pictures of them.
+            0x1f000..=0x1faff => [&[], &["Segoe UI Emoji"], &["Noto Emoji", "Symbola"]],
+            _ => [&[], &[], &[]],
+        }
+    }
+
+    /// The same for everything else, and for what those lack.
+    const ANY: [&str; 16] = [
         "Helvetica",
-        "Zapf Dingbats",
         "Lucida Grande",
+        "Zapf Dingbats",
         "Arial",
         "Liberation Sans",
         "DejaVu Sans",
         "Noto Sans",
         "Segoe UI",
         "Segoe UI Symbol",
+        "STIX Two Text",
         "Apple Symbols",
         "Noto Sans Symbols",
         "Noto Sans Symbols 2",
@@ -372,27 +583,15 @@ mod system {
         "Arial Unicode MS",
     ];
 
-    /// The same for Chinese, Japanese and Korean. These files are large.
-    const EASTERN: [&str; 12] = [
-        "Hiragino Sans",
-        "Yu Gothic",
-        "Meiryo",
-        "MS Gothic",
-        "Noto Sans CJK JP",
-        "Microsoft YaHei",
-        "Noto Sans CJK SC",
-        "Malgun Gothic",
-        "Apple SD Gothic Neo",
-        "Noto Sans CJK KR",
-        "Hiragino Sans GB",
-        "Arial Unicode MS",
-    ];
+    /// Fonts of pictures. They can be very large, so they're never read as a whole.
+    const EMOJI: [&str; 2] = [APPLE, "Noto Color Emoji"];
+    const APPLE: &str = "Apple Color Emoji";
 
-    fn is_eastern(c: char) -> bool {
-        matches!(c, '\u{1100}'..='\u{11ff}' | '\u{2e80}'..='\u{9fff}' | '\u{a960}'..='\u{a97f}'
-            | '\u{ac00}'..='\u{d7ff}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ffef}'
-            | '\u{20000}'..='\u{3ffff}')
-    }
+    /// How much lower Apple's emoji sit than their font says.
+    const APPLE_LOWER: f64 = 0.128;
+
+    /// Pixels across. More than any printer has dots for a letter on a label.
+    const EMOJI_PIXELS: f64 = 160.0;
 
     /// Font files to hold on to between drawings. The largest system fonts pass this by themselves,
     /// and are read again for the next label.
@@ -476,6 +675,14 @@ mod system {
             Some(data)
         }
 
+        fn app(&self) -> &fontdb::Database {
+            self.app.get_or_init(|| {
+                let mut db = fontdb::Database::new();
+                app_font_dirs().iter().for_each(|d| db.load_fonts_dir(d));
+                db
+            })
+        }
+
         fn system(&self) -> &fontdb::Database {
             self.system.get_or_init(|| {
                 let mut db = fontdb::Database::new();
@@ -525,12 +732,7 @@ mod system {
 
     impl FontSource for SystemFonts {
         fn find(&self, q: &FontQuery) -> Option<FontMatch> {
-            let app = self.app.get_or_init(|| {
-                let mut db = fontdb::Database::new();
-                app_font_dirs().iter().for_each(|d| db.load_fonts_dir(d));
-                db
-            });
-            if let Some(f) = pick(app, q) {
+            if let Some(f) = pick(self.app(), q) {
                 return self.load(f, q.family.clone());
             }
             if let Some(f) = pick(self.system(), q) {
@@ -562,19 +764,39 @@ mod system {
         }
 
         fn find_letter(&self, q: &FontQuery, letter: char) -> Option<FontMatch> {
-            let families: &[&str] = if is_eastern(letter) {
-                &EASTERN
-            } else {
-                &HELPERS
-            };
-            families.iter().find_map(|family| {
+            // Arial has a large sister, which P-touch Editor takes with it.
+            let arial = q.family.eq_ignore_ascii_case("Arial") && script(letter) > 6;
+            let sister = ["Arial Unicode MS"].into_iter().filter(|_| arial);
+            let own = helpers(letter).into_iter().flatten().copied();
+            let families = sister.chain(own).chain(ANY);
+            families.into_iter().find_map(|family| {
                 let near = FontQuery {
-                    family: family.to_string(),
+                    family: family.into(),
                     ..q.clone()
                 };
-                let found = self.load(pick(self.system(), &near)?, near.family)?;
+                let face = pick(self.app(), &near).or_else(|| pick(self.system(), &near))?;
+                let found = self.load(face, near.family)?;
                 let has = drawn_by(&found)(letter);
                 has.then_some(found)
+            })
+        }
+
+        fn find_emoji(&self, emoji: &str) -> Option<Emoji> {
+            EMOJI.iter().find_map(|family| {
+                let query = FontQuery {
+                    family: family.to_string(),
+                    bold: false,
+                    italic: false,
+                };
+                let system = self.system();
+                let face = pick(system, &query)?;
+                let read =
+                    |data: &[u8], index| crate::emoji::read(data, index, emoji, EMOJI_PIXELS);
+                let mut found = system.with_face_data(face.id, read)??;
+                if *family == APPLE {
+                    found.top -= APPLE_LOWER;
+                }
+                Some(found)
             })
         }
 
@@ -668,6 +890,30 @@ mod system {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// A letter of each script.
+        const SCRIPTS: &str = "ΩжՀשعनকਕકକதకಕമකกກཀကქ한አᏣក中カ简";
+
+        #[test]
+        fn there_is_a_font_for_every_script_on_every_system() {
+            for letter in SCRIPTS.chars() {
+                assert!(helpers(letter).iter().all(|h| !h.is_empty()), "{letter}");
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn a_mac_has_every_script() {
+            let query = FontQuery {
+                family: "Helsinki".into(),
+                bold: false,
+                italic: false,
+            };
+            for letter in SCRIPTS.chars() {
+                let found = SystemFonts::shared().find_letter(&query, letter);
+                assert!(found.is_some(), "{letter}");
+            }
+        }
 
         #[test]
         fn windows_versions_are_found_newest_first() {

@@ -2,7 +2,7 @@
 
 use crate::model::*;
 use crate::svg::Canvas;
-use crate::text::{Run, Scale, FULL};
+use crate::text::{Letter, Run, Scale, FULL};
 use crate::warning::{Approximation, Missing, Warning};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -82,6 +82,18 @@ impl Curve {
     }
 }
 
+/// A letter, with the marks that belong to it.
+struct Unit<'a> {
+    run: &'a Run,
+    letters: &'a [Letter],
+}
+
+impl Unit<'_> {
+    fn advance(&self) -> f64 {
+        self.letters.iter().map(|l| l.advance).sum()
+    }
+}
+
 /// The letters of a text at some width: how much of the curve each takes, and the gap after it.
 struct Widths {
     letters: Vec<f64>,
@@ -90,25 +102,21 @@ struct Widths {
 
 impl Widths {
     /// `char_space` is a percentage of the average width.
-    fn new(run: &Run, char_space: f64, stretch: f64, dot: f64) -> Self {
+    fn new(units: &[Unit], char_space: f64, stretch: f64, dot: f64) -> Self {
         // Those of the font at the nearest whole number of printer dots. Wider or narrower ones
         // are cut down to whole units instead.
-        let size = run.size(FULL);
-        let k = (size / dot).round().max(1.0) * dot / run.per_em;
-        let width = |advance: f64| {
+        let k = |run: &Run| (run.size(FULL) / dot).round().max(1.0) * dot / run.per_em;
+        let width = |u: &Unit| {
             if stretch == 1.0 {
-                (advance * k).round()
+                (u.advance() * k(u.run)).round()
             } else {
-                (advance * size * stretch / run.per_em).floor()
+                (u.advance() * u.run.size(FULL) * stretch / u.run.per_em).floor()
             }
         };
+        let average = units.first().map_or(0.0, |u| u.run.average * k(u.run));
         Widths {
-            letters: run
-                .letters
-                .iter()
-                .map(|l| width(l.advance) * LOOSE)
-                .collect(),
-            gap: ((run.average * k).round() * char_space / 100.0).trunc() * LOOSE,
+            letters: units.iter().map(|u| width(u) * LOOSE).collect(),
+            gap: (average.round() * char_space / 100.0).trunc() * LOOSE,
         }
     }
     fn letters(&self) -> f64 {
@@ -135,7 +143,15 @@ impl Canvas<'_> {
         if text.is_empty() {
             return;
         }
-        let Some(run) = self.shape_apart(&style, &text) else {
+        let runs = self.shape_apart(&style, &text);
+        let shapes: Vec<Unit> = runs
+            .iter()
+            .flat_map(|run| {
+                let units = run.letters.chunk_by(|a, b| a.cluster == b.cluster);
+                units.map(move |letters| Unit { run, letters })
+            })
+            .collect();
+        let Some(run) = runs.first() else {
             return;
         };
 
@@ -145,7 +161,7 @@ impl Canvas<'_> {
         let average = run.average * run.size(FULL) / run.per_em;
         let asked = t.char_width / 100.0;
         let mut stretch = asked;
-        let mut widths = Widths::new(&run, t.char_space, stretch, dot);
+        let mut widths = Widths::new(&shapes, t.char_space, stretch, dot);
         if widths.whole() > room && average > 0.0 {
             // A little above what fits, since every letter's width is cut down.
             let share = (room / widths.whole()).max(0.0);
@@ -154,7 +170,7 @@ impl Canvas<'_> {
                 stretch = units / average;
                 // Gaps shrink with them, unlike for letters that are meant to be narrow.
                 let char_space = t.char_space * stretch / asked;
-                widths = Widths::new(&run, char_space, stretch, dot);
+                widths = Widths::new(&shapes, char_space, stretch, dot);
                 units -= (units * 0.01).floor().max(1.0);
             }
         }
@@ -190,17 +206,16 @@ impl Canvas<'_> {
         );
         let (cx, cy) = (inner.x + inner.w / 2.0, inner.y + inner.h / 2.0 - 1.0);
         let scale = Scale { size: 1.0, stretch };
-        let k = size * stretch / run.per_em;
         let order: Vec<usize> = if t.reversed {
-            (0..run.letters.len()).rev().collect()
+            (0..shapes.len()).rev().collect()
         } else {
-            (0..run.letters.len()).collect()
+            (0..shapes.len()).collect()
         };
         self.on_curve = true;
         // Prints are half a dot higher, and half a dot back along the curve.
         let shift = if self.is_printing() { dot / 2.0 } else { 0.0 };
         for i in order {
-            let (letter, w) = (&run.letters[i], widths.letters[i]);
+            let (unit, w) = (&shapes[i], widths.letters[i]);
             let angle = curve.angle(at + w / 2.0) - BACK.to_radians();
             at += w + gap;
             let out = curve.out(angle);
@@ -220,8 +235,14 @@ impl Canvas<'_> {
             if self.is_full() {
                 return;
             }
-            let start = (letter.shift - letter.advance / 2.0) * k;
-            self.run(&run, std::slice::from_ref(letter), &[start], 0.0, scale);
+            let k = size * stretch / unit.run.per_em;
+            let mut pen = -unit.advance() / 2.0;
+            let each = unit.letters.iter().map(|l| {
+                pen += l.advance;
+                (pen - l.advance + l.shift) * k
+            });
+            let x: Vec<f64> = each.collect();
+            self.run(unit.run, unit.letters, &x, 0.0, scale);
             self.end_group();
         }
         self.on_curve = false;

@@ -15,6 +15,23 @@ impl Canvas<'_> {
         let Some(data) = &p.data else {
             return self.not_drawn(Missing::Picture);
         };
+        self.embed(data, p, area);
+    }
+
+    /// The picture of an emoji.
+    pub(crate) fn emoji(&mut self, png: &[u8], area: Rect) {
+        let plain = Picture {
+            data: None,
+            area,
+            mono: false,
+            transparent: None,
+            trimmed: false,
+            adjusted: false,
+        };
+        self.embed(png, &plain, area);
+    }
+
+    fn embed(&mut self, data: &[u8], p: &Picture, area: Rect) {
         // Read the size first. A tiny file can claim a gigantic picture, and a label can use the
         // same picture thousands of times.
         let Some((w, h)) = decoder(data).map(|d| d.dimensions()) else {

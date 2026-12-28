@@ -23,6 +23,8 @@ pub const MAX_DRAWING_PARTS: usize = 50_000;
 pub const MAX_RANGES: usize = 100;
 /// Lines of a table, each way.
 pub const MAX_TABLE_LINES: usize = 200;
+/// Different emoji on a label.
+pub const MAX_EMOJI: usize = 200;
 /// Letters on a label that no font has. Each one is looked for in many.
 pub const MAX_LOST_LETTERS: usize = 20;
 /// Dashes on a label, all lines together.

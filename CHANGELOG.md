@@ -2,6 +2,14 @@
 
 Until 1.0, a new minor version can change the interface.
 
+## 0.12.4
+- Letters that a font lacks come from the font P-touch Editor takes for that script, where there is one. On Windows and Linux, Thai and the scripts of India were missing.
+- Emoji are pictures, in greys when printed. Your own fonts can supply them through `FontSource::find_emoji`.
+- Lines break beside Chinese, Japanese and Korean letters, and in Thai and similar scripts.
+- Wrapped text breaks where P-touch Editor breaks it far more often: a space has to fit on the line, too.
+- Text along a curve takes letters from other fonts as well.
+- Accents and marks stay with their letter when letters are spaced out, and sit at the right height.
+
 ## 0.12.3
 - Hebrew and Arabic come out in the right order, also in a line with Latin words and numbers. A number could be drawn backwards, or on the wrong side of a word. Lines start at the left, as in P-touch Editor.
 - Different scripts in one text are shaped separately, so Arabic letters join next to Latin ones.

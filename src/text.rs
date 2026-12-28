@@ -3,9 +3,9 @@
 //! Text is shaped once, in font units, and can then be measured at any size. Sizes are
 //! rounded at every step, so the `floor`s and `ceil`s here matter.
 
-use crate::font::{drawn_by, is_helsinki, is_invisible, twin, FontMatch, FontQuery};
+use crate::font::{drawn_by, is_helsinki, is_invisible, twin, Emoji, FontMatch, FontQuery};
 use crate::model::*;
-use crate::script::{joins, levels, reorder, script};
+use crate::script::{is_emoji, joins, levels, may_break, reorder, script};
 use crate::svg::{Canvas, Limited};
 use crate::warning::{tidy, Approximation, Warning};
 use harfrust::{Direction, Feature, ShaperData, Tag, UnicodeBuffer};
@@ -14,8 +14,9 @@ use skrifa::outline::{DrawSettings, OutlineGlyph, OutlinePen};
 use skrifa::raw::TableProvider;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 /// Kept clear at each end of a line, inside the box: one 180 dpi dot.
 const EDGE: f64 = 4.0;
@@ -31,12 +32,27 @@ const STEPS: usize = 400;
 pub(crate) struct Letter {
     id: GlyphId,
     pub shift: f64,
+    /// How far up it goes, such as a mark above another.
+    lift: f64,
     pub advance: f64,
     /// Left and right edges of the ink.
     ink: Option<(f64, f64)>,
     space: bool,
-    /// A line may break after it.
-    breaks: bool,
+    /// The character it's for, or the first of them.
+    c: char,
+    /// The same for letters that belong together, such as one and its accent.
+    pub cluster: u32,
+    emoji: Option<Arc<Emoji>>,
+}
+
+/// For each letter, from left to right, whether something else follows.
+fn ends(letters: &[Letter]) -> impl Iterator<Item = bool> + '_ {
+    let next = letters.iter().skip(1).map(|l| Some(l.cluster));
+    let next = next.chain([None]);
+    letters
+        .iter()
+        .zip(next)
+        .map(|(l, next)| next != Some(l.cluster))
 }
 
 /// Text of one style.
@@ -62,9 +78,28 @@ pub(crate) struct Run {
 /// Scripts up to this one can share a run. See [`script`].
 const SIMPLE: u32 = 3;
 
-/// Text to be shaped in one go, and its font if that isn't the text's own.
+/// What a letter is drawn with.
+#[derive(Clone)]
+enum From {
+    /// The text's own font.
+    Own,
+    Font(FontMatch),
+    Emoji(Arc<Emoji>),
+}
+
+impl From {
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (From::Own, From::Own) => true,
+            (From::Font(a), From::Font(b)) => a.family == b.family,
+            _ => false,
+        }
+    }
+}
+
+/// Text to be shaped in one go.
 struct Part {
-    font: Option<FontMatch>,
+    from: From,
     script: u32,
     text: String,
 }
@@ -83,6 +118,24 @@ pub(crate) const FULL: Scale = Scale {
 };
 
 impl Run {
+    /// With an emoji for its only letter.
+    fn with(mut self, emoji: Arc<Emoji>, word: &str) -> Self {
+        let left = emoji.left * self.per_em;
+        (self.ascent, self.descent) = (emoji.ascent, emoji.descent);
+        self.letters = vec![Letter {
+            id: GlyphId::NOTDEF,
+            shift: 0.0,
+            lift: 0.0,
+            advance: emoji.advance * self.per_em,
+            ink: Some((left, left + emoji.width * self.per_em)),
+            space: false,
+            c: word.chars().next().unwrap_or(' '),
+            cluster: 0,
+            emoji: Some(emoji),
+        }];
+        self
+    }
+
     pub fn size(&self, scale: Scale) -> f64 {
         let size = if scale.size == 1.0 {
             self.style.size
@@ -207,7 +260,8 @@ impl Line<'_> {
             let k = run.size(scale) * scale.stretch / run.per_em;
             let extra = ((run.average * k).round() * char_space / 100.0).trunc();
             let (before, after) = run.margins(scale);
-            for l in seen(piece).iter() {
+            let letters = seen(piece);
+            for (l, end) in letters.iter().zip(ends(&letters)) {
                 // A space counts as ink as wide as itself. So does all of a fixed-pitch letter.
                 let (a, b) = match l.ink {
                     Some((a, b)) if !run.fixed_pitch => ((a * k).floor(), up((b - a) * k)),
@@ -220,7 +274,7 @@ impl Line<'_> {
                 if !l.space {
                     m.end = pen + l.advance * k;
                 }
-                pen += l.advance * k + extra;
+                pen += l.advance * k + if end { extra } else { 0.0 };
             }
         }
         for run in self.pieces.iter().map(|p| p.0).chain(self.end) {
@@ -292,24 +346,35 @@ fn pitch(m: &Measured, t: &Text) -> f64 {
     spaced(height(m), t.line_space)
 }
 
-/// Breaks after spaces and hyphens, and inside a word only when it's longer than a line.
+/// Breaks after spaces and hyphens, between letters of scripts that allow it, and inside a word only
+/// when it's longer than a line. A space has to fit as well, or the word before it goes to the next
+/// line.
 fn break_lines<'a>(p: &'a Paragraph, t: &Text, scale: Scale, width: f64, out: &mut Vec<Line<'a>>) {
     let mut pieces: Vec<Piece> = vec![];
     let (mut pen, mut full) = (0.0, false);
     // Where the last word started: pieces before it, letters in the last of those, and the pen.
     let mut word: Option<(usize, usize, f64)> = None;
+    let mut before = None;
     for run in &p.runs {
         pieces.push((run, 0..0));
         let k = run.size(scale) * scale.stretch / run.per_em;
         let extra = ((run.average * k).round() * t.char_space / 100.0).trunc();
-        for (i, l) in run.letters.iter().enumerate() {
-            let ink = l.ink.map_or(0.0, |i| i.1 * k);
-            if full && !l.space && pen + ink + EDGE > width {
+        for ((i, l), end) in run.letters.iter().enumerate().zip(ends(&run.letters)) {
+            let first = i == 0 || run.letters[i - 1].cluster != l.cluster;
+            if first && before.is_some_and(|c| may_break(c, l.c)) {
+                word = Some((pieces.len(), i, pen));
+            }
+            before = Some(l.c);
+            let wide = up(l.advance * k);
+            if full && pen + wide + EDGE > width {
                 let rest = match word.take() {
                     Some((n, end, at)) => {
                         let mut rest = pieces.split_off(n - 1);
                         if let Some((run, range)) = rest.first_mut() {
-                            pieces.push((*run, range.start..end));
+                            // None of it, if the line breaks right where a run starts.
+                            if end > 0 {
+                                pieces.push((*run, range.start..end));
+                            }
                             range.start = end;
                         }
                         pen -= at;
@@ -329,9 +394,9 @@ fn break_lines<'a>(p: &'a Paragraph, t: &Text, scale: Scale, width: f64, out: &m
             if let Some(last) = pieces.last_mut() {
                 last.1.end = i + 1;
             }
-            pen += l.advance * k + extra;
+            pen += wide + if end { extra } else { 0.0 };
             full = true;
-            if l.breaks {
+            if l.space || l.c == '-' {
                 word = Some((pieces.len(), i + 1, pen));
             }
         }
@@ -488,10 +553,13 @@ fn shape(
         letters.push(Letter {
             id,
             shift: f64::from(pos.x_offset),
+            lift: f64::from(pos.y_offset),
             advance: f64::from(pos.x_advance),
             ink: extent.0,
             space: c.is_some_and(char::is_whitespace),
-            breaks: c.is_some_and(|c| c.is_whitespace() || c == '-'),
+            c: c.unwrap_or(' '),
+            cluster: info.cluster,
+            emoji: None,
         });
     }
     if backwards {
@@ -577,7 +645,9 @@ impl Canvas<'_> {
                     let mut apart = vec![];
                     for p in &line.pieces {
                         let straight = p.0.level % 2 == 0;
-                        apart.extend(seen(p).iter().map(|l| straight || l.space));
+                        let letters = seen(p);
+                        let each = letters.iter().zip(ends(&letters));
+                        apart.extend(each.map(|(l, end)| end && (straight || l.space)));
                     }
                     apart.pop();
                     let gaps = apart.iter().filter(|a| **a).count();
@@ -718,12 +788,28 @@ impl Canvas<'_> {
 
     /// A paragraph, cut where the direction changes. That goes by all of it, whatever its styles.
     fn shape_parts(&mut self, parts: &[(&TextStyle, &str)]) -> Vec<Run> {
+        self.shape_with(parts, false)
+    }
+
+    /// The same for letters that each go somewhere of their own: no kerning and no ligatures. From
+    /// left to right.
+    pub(crate) fn shape_apart(&mut self, style: &TextStyle, s: &str) -> Vec<Run> {
+        let mut runs = self.shape_with(&[(style, s)], true);
+        reorder(&mut runs, |r| r.level);
+        for run in runs.iter_mut().filter(|r| r.level % 2 == 1) {
+            run.letters.reverse();
+            run.level = 0;
+        }
+        runs
+    }
+
+    fn shape_with(&mut self, parts: &[(&TextStyle, &str)], apart: bool) -> Vec<Run> {
         let text: String = parts.iter().map(|p| p.1).collect();
         let levels = levels(&text);
         let (mut runs, mut at) = (vec![], 0);
         for (style, s) in parts {
             for (part, level) in one_way(s, levels.as_ref().map(|l| &l[at..])) {
-                runs.extend(self.shape_text(style, part, level));
+                runs.extend(self.shape_text(style, part, level, apart));
             }
             at += s.len();
         }
@@ -731,7 +817,7 @@ impl Canvas<'_> {
     }
 
     /// Text of one style and direction, with letters that its font lacks from others.
-    fn shape_text(&mut self, style: &TextStyle, s: &str, level: u8) -> Vec<Run> {
+    fn shape_text(&mut self, style: &TextStyle, s: &str, level: u8, apart: bool) -> Vec<Run> {
         // A substitute should have all the Latin letters, so that no word is a mix of two fonts.
         let latin = |c: &char| matches!(c, '\u{c0}'..='\u{24f}' | '\u{1e00}'..='\u{1eff}');
         let latin: String = s.chars().filter(latin).collect();
@@ -740,7 +826,8 @@ impl Canvas<'_> {
         let Some(font) = font else {
             return vec![];
         };
-        let apart = is_helsinki(&style.family);
+        // Helsinki has no kerning and no ligatures, so its stand-ins go without theirs.
+        let apart = apart || is_helsinki(&style.family);
         let Some((run, whole)) = shape(style, font.clone(), s, apart, level) else {
             return vec![];
         };
@@ -757,12 +844,11 @@ impl Canvas<'_> {
 
         let fonts = self.fonts(style, &font, s);
         let mut pieces: Vec<Part> = vec![];
-        for (word, other) in fonts {
+        for (word, from) in fonts {
             let k = word.chars().next().map_or(0, script);
-            let family = |m: &Option<FontMatch>| m.as_ref().map(|m| m.family.clone());
             match pieces.last_mut() {
                 Some(p)
-                    if family(&p.font) == family(&other)
+                    if p.from.same(&from)
                         && (k == 0
                             || p.script == 0
                             || k == p.script
@@ -772,7 +858,7 @@ impl Canvas<'_> {
                     p.script = p.script.max(k);
                 }
                 _ => pieces.push(Part {
-                    font: other,
+                    from,
                     script: k,
                     text: word,
                 }),
@@ -780,17 +866,33 @@ impl Canvas<'_> {
         }
         let (mut runs, mut lost) = (vec![], false);
         for part in pieces {
-            let own = part.font.is_none();
-            if let Some(used) = &part.font {
-                self.warn(Warning::LettersReplaced {
-                    font: tidy(&font.family),
-                    used: tidy(&used.family),
-                });
-            }
-            let font = part.font.unwrap_or_else(|| font.clone());
-            if let Some((run, whole)) = shape(style, font, &part.text, apart, level) {
-                lost |= own && !whole;
-                runs.push(run);
+            // Many scripts need their ligatures, such as Thai for its marks.
+            let apart = apart && part.script <= SIMPLE;
+            match part.from {
+                From::Own => {
+                    if let Some((run, whole)) = shape(style, font.clone(), &part.text, apart, level)
+                    {
+                        lost |= !whole;
+                        runs.push(run);
+                    }
+                }
+                From::Font(used) => {
+                    self.warn(Warning::LettersReplaced {
+                        font: tidy(&font.family),
+                        used: tidy(&used.family),
+                    });
+                    let run = shape(style, used, &part.text, apart, level);
+                    // Only a text's own font can make it one of fixed pitch.
+                    runs.extend(run.map(|(run, _)| Run {
+                        fixed_pitch: false,
+                        ..run
+                    }));
+                }
+                From::Emoji(emoji) => {
+                    // A letter of the text's own font, but for what it looks like.
+                    let run = shape(style, font.clone(), "", apart, level);
+                    runs.extend(run.map(|(run, _)| run.with(emoji, &part.text)));
+                }
             }
         }
         if lost {
@@ -803,12 +905,7 @@ impl Canvas<'_> {
 
     /// Text cut into letters, each with the marks that belong to it, and the font for it if that
     /// isn't the text's own. All letters of a script are in one font, if one has them all.
-    fn fonts(
-        &mut self,
-        style: &TextStyle,
-        own: &FontMatch,
-        s: &str,
-    ) -> Vec<(String, Option<FontMatch>)> {
+    fn fonts(&mut self, style: &TextStyle, own: &FontMatch, s: &str) -> Vec<(String, From)> {
         // Each with whether the text's own font has it.
         let mut words: Vec<(String, bool)> = vec![];
         let mut before = '\0';
@@ -821,16 +918,16 @@ impl Canvas<'_> {
         }
         let kind = |word: &str| word.chars().next().map_or(0, script);
         let has = drawn_by(own);
-        let mut lacking: HashMap<u32, String> = HashMap::new();
+        let mut lacking: BTreeMap<u32, String> = BTreeMap::new();
         for (word, fine) in &mut words {
-            if word.chars().all(|c| has(c) || is_invisible(c)) {
+            if word.chars().all(|c| has(c) || is_invisible(c)) && !is_emoji(word) {
                 continue;
             }
             let same = |c| twin(c).filter(|t| !has(c) && has(*t)).unwrap_or(c);
             let twins: String = word.chars().map(same).collect();
             // A font can have a letter with its mark, but not the mark alone.
             let run = shape(style, own.clone(), &twins, false, 0);
-            if run.is_some_and(|(_, whole)| whole) {
+            if run.is_some_and(|(_, whole)| whole) && !is_emoji(word) {
                 *word = twins;
             } else {
                 *fine = false;
@@ -848,61 +945,62 @@ impl Canvas<'_> {
             let has = drawn_by(m);
             word.chars().all(|c| has(c) || is_invisible(c))
         };
+        // Spaces, digits and signs go with the letters before them, or else with those after.
+        let strong = |word: &str| match kind(word) {
+            0 if word.starts_with(char::is_alphabetic) => Some(0),
+            0 => None,
+            k => Some(k),
+        };
+        let mut last = words.iter().find_map(|w| strong(&w.0)).unwrap_or(0);
+        let with: Vec<u32> = words
+            .iter()
+            .map(|w| {
+                let own = strong(&w.0);
+                last = own.unwrap_or(last);
+                // Not beside Korean, Chinese and Japanese.
+                own.unwrap_or(if matches!(last, 7 | 8) { 0 } else { last })
+            })
+            .collect();
         words
             .into_iter()
-            .map(|(word, fine)| {
-                let font = match chosen.get(&kind(&word)).filter(|m| fits(m, &word)) {
-                    Some(m) => Some(m.clone()),
-                    None if fine => None,
+            .zip(with)
+            .map(|((word, fine), with)| {
+                if fine && !chosen.contains_key(&with) {
+                    return (word, From::Own);
+                }
+                let faces = &mut self.faces;
+                let picture = |f: &mut crate::font::Faces| f.emoji(&word).map(From::Emoji);
+                if let Some(picture) = Some(&mut *faces)
+                    .filter(|_| is_emoji(&word))
+                    .and_then(picture)
+                {
+                    return (word, picture);
+                }
+                let from = match chosen.get(&with).filter(|m| fits(m, &word)) {
+                    Some(m) => From::Font(m.clone()),
+                    None if fine || fits(own, &word) => From::Own,
                     None => {
-                        let other = self.faces.letters(query, word.clone());
-                        other.filter(|m| fits(m, &word))
+                        let other = faces.letters(query, word.clone());
+                        let other = other.filter(|m| fits(m, &word)).map(From::Font);
+                        other.or_else(|| picture(faces)).unwrap_or(From::Own)
                     }
                 };
-                (word, font)
+                (word, from)
             })
             .collect()
     }
 
-    /// Text of one style, all in one font. Helsinki has no kerning and no ligatures, so its stand-ins
-    /// go without theirs.
+    /// Text of one style, all in one font, from left to right.
     pub(crate) fn shape_run(&mut self, style: &TextStyle, s: &str) -> Option<Run> {
-        self.shape_with(style, s, is_helsinki(&style.family))
-    }
-
-    /// The same for letters that each go somewhere of their own: no kerning and no ligatures.
-    pub(crate) fn shape_apart(&mut self, style: &TextStyle, s: &str) -> Option<Run> {
-        self.shape_with(style, s, true)
-    }
-
-    fn shape_with(&mut self, style: &TextStyle, s: &str, apart: bool) -> Option<Run> {
         let (font, warnings) = self.faces.get(query(style), s);
         warnings.into_iter().for_each(|w| self.warn(w));
         let font = font?;
-        let mut runs = vec![];
-        let mut whole = true;
-        for (part, level) in one_way(s, levels(s).as_deref()) {
-            let (run, all) = shape(style, font.clone(), part, apart, level)?;
-            whole &= all;
-            runs.push(run);
-        }
-        reorder(&mut runs, |r| r.level);
-        let letters = runs
-            .iter()
-            .flat_map(|r| seen(&(r, 0..r.letters.len())).into_owned());
-        let letters = letters.collect();
+        let family = tidy(&font.family);
+        let (run, whole) = shape(style, font, s, is_helsinki(&style.family), 0)?;
         if !whole {
-            self.warn(Warning::LettersMissing {
-                font: tidy(&font.family),
-            });
+            self.warn(Warning::LettersMissing { font: family });
         }
-        // They're in the order they're seen in now.
-        let run = runs.into_iter().next()?;
-        Some(Run {
-            letters,
-            level: 0,
-            ..run
-        })
+        Some(run)
     }
 
     /// Draws letters of a run, with their origins at `x`.
@@ -922,13 +1020,22 @@ impl Canvas<'_> {
         let kx = ky * scale.stretch;
         let outlines = face.outline_glyphs();
         let mut path = Path::new(self.buffer());
+        let mut pictures = vec![];
         path.scale = (kx, ky);
         for (l, x) in letters.iter().zip(x) {
             if path.full {
                 return self.stop();
             }
-            path.at.0 = x - start;
-            if let Some(o) = outlines.get(l.id) {
+            path.at = (x - start, 0.0 - l.lift * ky);
+            if let Some(e) = &l.emoji {
+                let area = Rect {
+                    x: x + e.left * size * scale.stretch,
+                    y: y - e.top * size,
+                    w: e.width * size * scale.stretch,
+                    h: e.height * size,
+                };
+                pictures.push((e.clone(), area));
+            } else if let Some(o) = outlines.get(l.id) {
                 let _ = draw(&o, &mut path);
             }
         }
@@ -950,6 +1057,9 @@ impl Canvas<'_> {
             return self.stop();
         }
         let (d, c) = (path.d.text, self.color(s.color));
+        for (e, area) in pictures {
+            self.emoji(&e.png, area);
+        }
         if d.is_empty() {
             return;
         }

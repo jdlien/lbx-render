@@ -61,7 +61,7 @@ for warning in &drawing.warnings {
 | | |
 |---|---|
 | **Size** | lengths that are fixed, or automatic: as long as what's on the label |
-| **Text** | sizes, bold, italics, underlines, outline, shadow, surround, alignment, wrapping, shrinking and stretching to a box, vertical text, text along a circle, dates and times. Hebrew, Arabic and other scripts. Letters that a font lacks come from another, with a warning |
+| **Text** | sizes, bold, italics, underlines, outline, shadow, surround, alignment, wrapping, shrinking and stretching to a box, vertical text, text along a circle, dates and times. Hebrew, Arabic and other scripts. Emoji. Letters that a font lacks come from another, with a warning |
 | **Barcodes** | QR, DataMatrix, PDF417, Code 128, GS1-128, Code 39, Codabar, ITF, EAN, UPC, ISBN, POSTNET, Intelligent Mail |
 | **Shapes** | rectangles, ellipses, lines, arrows, polygons, dashes, dot patterns, tables, groups |
 | **Pictures** | PNG, BMP, JPEG and TIFF, in colour on screen and in greys in print |
@@ -77,7 +77,8 @@ Known differences:
 
 - One QR code in six looks different from Brother's, since it gets another mask pattern. It scans the same.
 - Thin lines around letters, and text stretched to a box, can be a dot or two off in print.
-- Wrapped text sometimes breaks at another word.
+- Now and then, wrapped text breaks at another word: in about 1 of 25 texts made up to test that, and more often in Chinese and Japanese.
+- For a letter that a font lacks, P-touch Editor may take another font than this does. Greek letters in Helsinki are an example.
 - Letters squeezed to go along a circle, or going along an ellipse, can be a few dots off, with a warning.
 - Names of months are always in English.
 - Along a curve, numbers beside Hebrew or Arabic are drawn the right way round. P-touch Editor turns "42" into "24" there.

@@ -65,6 +65,29 @@ pub(crate) fn joins(before: char, c: char) -> bool {
             | '\u{fe20}'..='\u{fe2f}' | '\u{1f3fb}'..='\u{1f3ff}' | '\u{e0020}'..='\u{e007f}')
 }
 
+/// Whether a line may break between two letters without a space or a hyphen there: beside Chinese,
+/// Japanese, Korean, and the scripts of Southeast Asia that have no spaces. Any sign can start the
+/// next line, as in P-touch Editor.
+pub(crate) fn may_break(before: char, after: char) -> bool {
+    let wide = |c| {
+        matches!(script(c), 7 | 8)
+            || matches!(c, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}')
+    };
+    (wide(before) || wide(after)) && !after.is_whitespace()
+}
+
+/// Whether to show a letter as a picture if there's one: most emoji, and signs that ask for it.
+pub(crate) fn is_emoji(word: &str) -> bool {
+    // Those of the older signs that are pictures unless something says they aren't.
+    const PICTURES: &str = "⌚⌛⏩⏪⏫⏬⏰⏳◽◾☔☕♈♉♊♋♌♍♎♏♐♑♒♓♿⚓⚡⚪⚫⚽⚾⛄⛅⛎⛔⛪⛲⛳⛵⛺⛽✅✊✋✨❌❎❓❔❕❗➕➖➗➰➿⬛⬜⭐⭕";
+    !word.contains('\u{fe0e}')
+        && word.chars().any(|c| match c {
+            '\u{fe0f}' | '\u{20e3}' | '\u{1f000}'..='\u{1faff}' => true,
+            '\u{2300}'..='\u{2bff}' => PICTURES.contains(c),
+            _ => false,
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,5 +134,40 @@ mod tests {
             seen(&format!("{number} {digits} 456")),
             format!("456[ ]{digits}[{number} ]")
         );
+    }
+
+    #[test]
+    fn lines_break_between_letters_that_need_no_spaces() {
+        let lines = |text: &str| {
+            let mut out = String::new();
+            let mut before = None;
+            for c in text.chars() {
+                if before.is_some_and(|b| may_break(b, c)) {
+                    out.push('|');
+                }
+                out.push(c);
+                before = Some(c);
+            }
+            out
+        };
+        assert_eq!(lines("room 2nd"), "room 2nd");
+        assert_eq!(lines("日本、語"), "日|本|、|語");
+        assert_eq!(lines("「日」(A)本"), "「|日|」|(A)|本");
+        assert_eq!(lines("기가 A"), "기|가 A");
+    }
+
+    #[test]
+    fn signs_are_emoji_if_they_ask_for_it() {
+        for (word, emoji) in [
+            ("\u{1f600}", true),
+            ("\u{26a1}", true),
+            ("\u{26a1}\u{fe0e}", false),
+            ("\u{2714}", false),
+            ("\u{2714}\u{fe0f}", true),
+            ("1\u{fe0f}\u{20e3}", true),
+            ("1", false),
+        ] {
+            assert_eq!(is_emoji(word), emoji, "{word}");
+        }
     }
 }

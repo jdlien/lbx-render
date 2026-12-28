@@ -992,3 +992,54 @@ fn words_are_as_in_the_file() {
         [("a\\b".to_string(), Source::Barcode { protocol })]
     );
 }
+
+/// Liberation Sans, and a picture for each emoji.
+struct Smiling;
+
+impl FontSource for Smiling {
+    fn find(&self, q: &FontQuery) -> Option<FontMatch> {
+        Liberation.find(q)
+    }
+    fn find_emoji(&self, emoji: &str) -> Option<Emoji> {
+        assert!(emoji.starts_with(|c| c > '\u{2000}'), "{emoji}");
+        let mut png = Cursor::new(vec![]);
+        let red = image::RgbImage::from_pixel(4, 4, image::Rgb([200, 30, 30]));
+        red.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        Some(Emoji {
+            png: png.into_inner(),
+            advance: 1.0,
+            left: 0.0,
+            top: 0.8,
+            width: 1.0,
+            height: 1.0,
+            ascent: 1.0,
+            descent: 0.25,
+        })
+    }
+}
+
+#[test]
+fn emoji_are_pictures() {
+    let draw = |s: &str, fonts: &dyn FontSource| {
+        let xml = automatic(&text(s, 20.0, "FREE", "LEFT", ""));
+        let label = Label::parse(&zipped(&xml, &[])).unwrap();
+        label.to_svg(fonts, Mode::Screen)
+    };
+    let pictures = |s: &str| draw(s, &Smiling).svg.matches("<image ").count();
+    assert_eq!(pictures("ab"), 0);
+    assert_eq!(pictures("a\u{1f600}b\u{1f600}"), 2);
+    // One with a skin tone, a family, a flag.
+    assert_eq!(pictures("\u{1f44d}\u{1f3fd}"), 1);
+    assert_eq!(pictures("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}"), 1);
+    assert_eq!(pictures("\u{1f1e8}\u{1f1e6}"), 1);
+    // As wide as it says: 20 pt, between two gaps of 10 pt.
+    let d = draw("\u{1f600}", &Smiling);
+    assert_eq!(d.warnings, []);
+    assert!(
+        (d.width_mm / 25.4 * 72.0 - 40.8).abs() < 0.2,
+        "{}",
+        d.width_mm
+    );
+    let warnings = draw("\u{1f600}", &Liberation).warnings;
+    assert!(matches!(warnings[..], [Warning::LettersMissing { .. }]));
+}

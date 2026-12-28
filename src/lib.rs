@@ -23,6 +23,8 @@ mod clipart;
 mod curve;
 mod datamatrix;
 mod date;
+#[cfg(feature = "system-fonts")]
+mod emoji;
 mod font;
 mod frame;
 mod length;
@@ -53,7 +55,7 @@ pub use date::DateTime;
 pub use font::nimbus_sans;
 #[cfg(feature = "system-fonts")]
 pub use font::SystemFonts;
-pub use font::{brother_line_metrics, FontMatch, FontQuery, FontSource, LineMetrics};
+pub use font::{brother_line_metrics, Emoji, FontMatch, FontQuery, FontSource, LineMetrics};
 pub use model::*;
 pub use svg::{Drawing, Mode};
 pub use warning::{Approximation, Missing, Warning};
