@@ -66,6 +66,14 @@ fn read_paper(p: Node, landscape: bool) -> Result<Paper, Error> {
         return Err(Error::Xml("the paper is smaller than 1 mm".into()));
     }
     let printer = p.attribute("printerName").map(name);
+    // A file can ask for tape that its printer doesn't take. It gets the nearest that does. But wide
+    // labels can also be split across several strips of tape.
+    let strips = p.attribute("split").and_then(|n| n.parse().ok());
+    let tapes = crate::printer::tapes(printer.as_deref()).filter(|_| strips.unwrap_or(1) <= 1);
+    if let Some((narrowest, widest)) = tapes {
+        let across = if landscape { &mut h } else { &mut w };
+        *across = across.clamp(narrowest, widest);
+    }
     let auto_length = match p.attribute("autoLength") {
         Some(v) => v == "true",
         // Tape is, if the file doesn't say.

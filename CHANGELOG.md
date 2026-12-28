@@ -2,7 +2,8 @@
 
 Until 1.0, a new minor version can change the interface.
 
-## Unreleased
+## 0.12.6
+- Tape that's too wide or too narrow for the label's printer is replaced by the nearest that it takes, as in P-touch Editor. For example, 24 mm on a PT-1230PC becomes 18 mm.
 - A file without a list of objects is refused, as P-touch Editor does. It was drawn as an empty label, without a warning.
 - Needs roxmltree 0.21.3 or later. Older versions crash on elements nested deeply.
 

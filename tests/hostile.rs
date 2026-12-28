@@ -202,6 +202,38 @@ fn emoji_do_not_make_huge_drawings() {
 }
 
 #[test]
+fn tape_too_wide_for_the_printer_is_replaced() {
+    let width = |printer: &str, width: &str, orientation: &str| {
+        let xml = LABEL
+            .replace("PT-P710BT", printer)
+            .replace("68pt", width)
+            .replace("landscape", orientation);
+        let label = Label::parse(&zipped(xml.as_bytes(), &bmp())).unwrap();
+        let d = label.to_svg(&Liberation, Mode::Screen);
+        let across = if orientation == "landscape" {
+            d.height_mm
+        } else {
+            d.width_mm
+        };
+        (across * 10.0).round() / 10.0
+    };
+    for orientation in ["landscape", "portrait"] {
+        assert_eq!(width("PT-P710BT", "68pt", orientation), 24.0);
+        // It takes up to 18 mm.
+        assert_eq!(width("PT-1230PC", "68pt", orientation), 18.1);
+        assert_eq!(width("PT-1230PC", "33.6pt", orientation), 11.9);
+        assert_eq!(width("PT-1230PC", "9.6pt", orientation), 5.9);
+        // Four strips of 24 mm, side by side.
+        let split = "221.6pt\" split=\"4";
+        assert_eq!(width("PT-P710BT", split, orientation), 78.2);
+        assert_eq!(width("PT-P710BT", "221.6pt", orientation), 24.0);
+        // Special tapes in between, and unknown printers, keep the file's width.
+        assert_eq!(width("PT-9500PC", "48pt", orientation), 16.9);
+        assert_eq!(width("PT-0000", "200pt", orientation), 70.6);
+    }
+}
+
+#[test]
 fn a_file_without_a_list_of_objects_is_refused() {
     let parse = |xml: &str| Label::parse(&zipped(xml.as_bytes(), &bmp()));
     let stray = LABEL

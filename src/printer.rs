@@ -1,7 +1,8 @@
-//! Printer resolutions. Bars and QR modules are whole printer dots wide, so a label looks
-//! different on another printer.
+//! What a label needs to know about its printer. That's always the one named in the file, so it looks
+//! the same to everybody, whatever printer they have.
 
-/// Dots per inch of a printer named in a label, such as "Brother PT-P710BT".
+/// Dots per inch of a printer named in a label, such as "Brother PT-P710BT". Bars and QR modules are
+/// whole printer dots wide.
 pub(crate) fn dpi(name: Option<&str>) -> f64 {
     let name = bare(name);
     // Some names say, such as "TD-2320D (300 dpi)".
@@ -59,6 +60,27 @@ pub(crate) fn shortest(name: Option<&str>) -> Option<f64> {
     })
 }
 
+/// The narrowest and the widest tape for it, in units. `None` if it isn't known, or doesn't print on
+/// tape.
+pub(crate) fn tapes(name: Option<&str>) -> Option<(f64, f64)> {
+    let (family, model) = split(bare(name));
+    let starts = |list: &[&str]| list.iter().any(|m| model.starts_with(m));
+    if family != "PT" {
+        return None;
+    }
+    Some(match () {
+        _ if starts(&["36", "95", "96"]) => (168.0, 1024.0),
+        _ if starts(&["97", "98", "P9", "D8", "E8", "E92"]) => (96.0, 1024.0),
+        _ if starts(&["2430", "27", "P7", "H50", "D60", "D61"]) => (96.0, 680.0),
+        _ if starts(&["E50", "E51", "E55", "E56", "E72"]) => (96.0, 680.0),
+        _ if starts(&["D41", "D45", "D46", "E31"]) => (96.0, 512.0),
+        _ if starts(&["18", "1230"]) => (168.0, 512.0),
+        _ if starts(&["P30", "P32"]) => (104.0, 336.0),
+        _ if starts(&["N25"]) => (168.0, 336.0),
+        _ => return None,
+    })
+}
+
 /// Whether it only prints on tape.
 pub(crate) fn is_tape(name: Option<&str>) -> bool {
     split(bare(name)).0 == "PT"
@@ -76,7 +98,27 @@ fn split(name: &str) -> (&str, &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{dpi, shortest};
+    use super::{dpi, shortest, tapes};
+
+    #[test]
+    fn widths_of_tape() {
+        for (name, widths) in [
+            ("Brother PT-P710BT", Some((96.0, 680.0))),
+            ("Brother PT-1230PC", Some((168.0, 512.0))),
+            ("Brother PT-D460BT", Some((96.0, 512.0))),
+            ("Brother PT-P300BT", Some((104.0, 336.0))),
+            ("Brother PT-N25BT", Some((168.0, 336.0))),
+            ("Brother PT-E550W", Some((96.0, 680.0))),
+            ("Brother PT-P950NW", Some((96.0, 1024.0))),
+            ("Brother PT-9500PC", Some((168.0, 1024.0))),
+            ("Brother PT-9800PCN", Some((96.0, 1024.0))),
+            ("Brother PT-7600", None),
+            ("Brother QL-550", None),
+            ("", None),
+        ] {
+            assert_eq!(tapes(Some(name)), widths, "{name}");
+        }
+    }
 
     #[test]
     fn shortest_labels() {
