@@ -2,6 +2,9 @@
 
 Until 1.0, a new minor version can change the interface.
 
+## Unreleased
+- Needs roxmltree 0.21.3 or later. Older versions crash on elements nested deeply.
+
 ## 0.12.5
 - Files made to take up a lot of time or memory are refused early: with more than 100 attributes on one element, more than 50 namespaces, or paper smaller than 1 mm.
 - A drawing holds at most 64 MB of pictures, and 8 MB of emoji. What goes past that is left out, with a warning.

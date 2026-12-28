@@ -32,7 +32,8 @@ image = { version = "0.25", default-features = false, features = ["bmp", "jpeg",
 qrcode = { version = "0.14", default-features = false }
 # Without `raster-images` resvg leaves pictures out and says nothing.
 resvg = { version = "0.47", default-features = false, features = ["raster-images"], optional = true }
-roxmltree = "0.21"
+# Older ones run out of stack on elements nested deeply.
+roxmltree = "0.21.3"
 skrifa = "0.40"
 unicode-bidi = { version = "0.3", default-features = false, features = ["hardcoded-data"] }
 zip = { version = "9.8", default-features = false, features = ["deflate-flate2"] }
