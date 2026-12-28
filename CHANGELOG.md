@@ -2,6 +2,12 @@
 
 Until 1.0, a new minor version can change the interface.
 
+## 0.12.5
+- Files made to take up a lot of time or memory are refused early: with more than 100 attributes on one element, more than 50 namespaces, or paper smaller than 1 mm.
+- A drawing holds at most 64 MB of pictures, and 8 MB of emoji. What goes past that is left out, with a warning.
+- Flags side by side are drawn. They were boxes.
+- `lbx2svg` refuses to make pictures of more than 200 million pixels.
+
 ## 0.12.4
 - Letters that a font lacks come from the font P-touch Editor takes for that script, where there is one. On Windows and Linux, Thai and the scripts of India were missing.
 - Emoji are pictures, in greys when printed. Your own fonts can supply them through `FontSource::find_emoji`.

@@ -1,5 +1,6 @@
 //! How long a label with an automatic length is.
 
+use crate::limits::MIN_PAPER;
 use crate::model::*;
 
 /// The longest one, for most printers.
@@ -50,7 +51,7 @@ impl Paper {
             None => EMPTY + end,
         };
         // Negative margins can take away more than there is.
-        let length = length.max(shortest).min(longest).max(1.0);
+        let length = length.max(shortest).min(longest).max(MIN_PAPER);
 
         let mut paper = self.clone();
         let room = (length - start - end).max(0.0);

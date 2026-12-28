@@ -138,6 +138,91 @@ fn words_of_crowded_labels_are_read_in_time() {
     }
 }
 
+/// The label with something in front of its objects.
+fn with(xml: &str) -> Vec<u8> {
+    let xml = LABEL.replacen("<pt:objects>", &format!("{xml}<pt:objects>"), 1);
+    zipped(xml.as_bytes(), &bmp())
+}
+
+#[test]
+fn crowded_tags_are_refused_at_once() {
+    let started = std::time::Instant::now();
+    let attributes: String = (0..500_000).map(|i| format!(" a{i}=\"\"")).collect();
+    let nested: String = (0..100_000)
+        .map(|i| format!("<a xmlns:n{i}=\"u\">"))
+        .collect();
+    for xml in [
+        format!("<a{attributes}/>"),
+        nested + &"</a>".repeat(100_000),
+    ] {
+        assert!(matches!(Label::parse(&with(&xml)), Err(Error::TooLarge(_))));
+    }
+    // Many spaces, quotes and other signs take no longer.
+    for filler in [" ", "x ", "\"=\" ", "< ", "<!--", "<![CDATA["] {
+        let _ = Label::parse(&with(&format!("<a {}", filler.repeat(1_000_000))));
+    }
+    assert!(started.elapsed().as_secs() < 5);
+}
+
+/// Liberation Sans, and the same large picture for every emoji.
+struct Grinning(Vec<u8>);
+
+impl FontSource for Grinning {
+    fn find(&self, q: &FontQuery) -> Option<FontMatch> {
+        Liberation.find(q)
+    }
+    fn find_emoji(&self, _: &str) -> Option<Emoji> {
+        Some(Emoji {
+            png: self.0.clone(),
+            advance: 1.0,
+            left: 0.0,
+            top: 1.0,
+            width: 1.0,
+            height: 1.0,
+            ascent: 1.0,
+            descent: 0.0,
+        })
+    }
+}
+
+#[test]
+fn emoji_do_not_make_huge_drawings() {
+    let mut random = Random(5);
+    let noise = image::RgbImage::from_fn(160, 160, |_, _| {
+        image::Rgb([0; 3].map(|_: u8| random.below(256) as u8))
+    });
+    let mut png = Cursor::new(vec![]);
+    noise.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let xml = LABEL.replace("Hé&#10;y 😀", &"😀".repeat(10_000));
+    let label = Label::parse(&zipped(xml.as_bytes(), &bmp())).unwrap();
+    let d = label.to_svg(&Grinning(png.into_inner()), Mode::Screen);
+    assert!(d.svg.len() < 12 << 20, "{}", d.svg.len());
+    let oversize = Warning::NotDrawn(Missing::OversizePicture);
+    assert!(d.warnings.contains(&oversize));
+}
+
+#[test]
+fn paper_smaller_than_any_tape_is_refused() {
+    let paper = |width: &str, length: &str, auto: bool| {
+        let xml = LABEL
+            .replace("68pt", width)
+            .replace("100pt", length)
+            .replace(
+                "<style:paper ",
+                &format!("<style:paper autoLength=\"{auto}\" "),
+            );
+        Label::parse(&zipped(xml.as_bytes(), &bmp()))
+    };
+    for tiny in ["0.00001pt", "0pt", "2.7pt", "-9pt"] {
+        assert!(paper(tiny, "100pt", false).is_err(), "{tiny}");
+        assert!(paper("68pt", tiny, false).is_err(), "{tiny}");
+    }
+    assert!(paper("9.6pt", "3pt", false).is_ok());
+    // An automatic length isn't shorter either, whatever the margins.
+    let label = paper("68pt", "100pt", true).unwrap();
+    assert!(label.to_svg(&Liberation, Mode::Screen).width_mm > 0.9);
+}
+
 #[test]
 fn an_automatic_length_is_never_negative() {
     let auto = |s: &str| s.replace("<style:paper ", r#"<style:paper autoLength="true" "#);
@@ -350,7 +435,7 @@ fn a_huge_font_name_is_not_copied_for_every_line() {
     let xml = LABEL
         .replace(
             "name=\"Arial\"",
-            &format!("name=\"{}\"", "é".repeat(4 << 20)),
+            &format!("name=\"{}\"", "é".repeat(3 << 20)),
         )
         .replace("Hé&#10;y 😀", &"a&#10;".repeat(20_000));
     let d = drawn(&xml);

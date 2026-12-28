@@ -15,7 +15,7 @@ impl Canvas<'_> {
         let Some(data) = &p.data else {
             return self.not_drawn(Missing::Picture);
         };
-        self.embed(data, p, area);
+        self.embed(data, p, area, false);
     }
 
     /// The picture of an emoji.
@@ -28,10 +28,10 @@ impl Canvas<'_> {
             trimmed: false,
             adjusted: false,
         };
-        self.embed(png, &plain, area);
+        self.embed(png, &plain, area, true);
     }
 
-    fn embed(&mut self, data: &[u8], p: &Picture, area: Rect) {
+    fn embed(&mut self, data: &[u8], p: &Picture, area: Rect, emoji: bool) {
         // Read the size first. A tiny file can claim a gigantic picture, and a label can use the
         // same picture thousands of times.
         let Some((w, h)) = decoder(data).map(|d| d.dimensions()) else {
@@ -79,6 +79,15 @@ impl Canvas<'_> {
             return self.not_drawn(Missing::Picture);
         }
         let png = base64::engine::general_purpose::STANDARD.encode(png);
+        let left = if emoji {
+            &mut self.emoji_bytes
+        } else {
+            &mut self.picture_bytes
+        };
+        match left.checked_sub(png.len()) {
+            Some(rest) => *left = rest,
+            None => return self.not_drawn(Missing::OversizePicture),
+        }
         let Rect { x, y, w, h } = area;
         self.put_picture(png.len(), format_args!(
             "<image x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" preserveAspectRatio=\"none\" xlink:href=\"data:image/png;base64,{png}\"/>"

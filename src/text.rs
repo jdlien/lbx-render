@@ -231,7 +231,7 @@ impl Line<'_> {
             let letters = &run.letters[range.clone()];
             let n = letters.iter().rev().take_while(|l| l.space).count();
             if n > 0 {
-                spaces.insert(0, (*run, range.end - n..range.end));
+                spaces.push((*run, range.end - n..range.end));
                 range.end -= n;
             }
             if range.start < range.end {
@@ -240,7 +240,7 @@ impl Line<'_> {
             self.pieces.pop();
         }
         reorder(&mut self.pieces, |p| p.0.level);
-        self.pieces.append(&mut spaces);
+        self.pieces.extend(spaces.into_iter().rev());
     }
 
     fn measure(&self, scale: Scale, char_space: f64) -> Measured {
@@ -908,13 +908,11 @@ impl Canvas<'_> {
     fn fonts(&mut self, style: &TextStyle, own: &FontMatch, s: &str) -> Vec<(String, From)> {
         // Each with whether the text's own font has it.
         let mut words: Vec<(String, bool)> = vec![];
-        let mut before = '\0';
         for c in s.chars() {
             match words.last_mut() {
-                Some((word, _)) if joins(before, c) => word.push(c),
+                Some((word, _)) if joins(word, c) => word.push(c),
                 _ => words.push((c.into(), true)),
             }
-            before = c;
         }
         let kind = |word: &str| word.chars().next().map_or(0, script);
         let has = drawn_by(own);

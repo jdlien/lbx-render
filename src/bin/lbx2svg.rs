@@ -5,6 +5,9 @@ use resvg::{tiny_skia, usvg};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+/// Of a PNG. A metre of the widest tape at 600 dpi has 57 million.
+const MOST_PIXELS: u64 = 200_000_000;
+
 const USAGE: &str = "\
 Usage: lbx2svg [--png DPI] [--print] [--now TIME] [--no-app-fonts] [-o DIR] LABEL.lbx...
 
@@ -105,8 +108,11 @@ fn draw(
     };
     let tree = usvg::Tree::from_str(&drawing.svg, &usvg::Options::default())?;
     let size = |mm: f64| (mm * f64::from(dpi) / 25.4).round().max(1.0) as u32;
-    let mut pixels = tiny_skia::Pixmap::new(size(drawing.width_mm), size(drawing.height_mm))
-        .ok_or("the picture would be too large")?;
+    let (width, height) = (size(drawing.width_mm), size(drawing.height_mm));
+    let pixels = Some((width, height))
+        .filter(|(w, h)| u64::from(*w) * u64::from(*h) <= MOST_PIXELS)
+        .and_then(|(w, h)| tiny_skia::Pixmap::new(w, h));
+    let mut pixels = pixels.ok_or("the picture would be too large")?;
     let scale = dpi / 25.4 * drawing.width_mm as f32 / tree.size().width();
     resvg::render(
         &tree,

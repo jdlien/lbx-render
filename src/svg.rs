@@ -76,6 +76,8 @@ impl Label {
             shows_now: false,
             grey: self.paper.monochrome && mode == Mode::Print,
             pixels: MAX_LABEL_PIXELS,
+            picture_bytes: MAX_PICTURE_BYTES,
+            emoji_bytes: MAX_EMOJI_BYTES,
             dashes: MAX_DASHES,
         };
         let mut spaces = Vec::with_capacity(self.objects.len());
@@ -151,6 +153,9 @@ pub(crate) struct Canvas<'f> {
     pub grey: bool,
     /// Picture pixels this label may still use.
     pub pixels: u64,
+    /// Bytes of SVG for pictures, and for emoji, that it may still use.
+    pub picture_bytes: usize,
+    pub emoji_bytes: usize,
     /// Dashes it may still use.
     dashes: f64,
 }

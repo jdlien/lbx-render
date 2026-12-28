@@ -11,6 +11,7 @@ impl Label {
     /// Reads a whole `.lbx` file.
     pub fn parse(bytes: &[u8]) -> Result<Label, Error> {
         let archive = archive::open(bytes)?;
+        crate::guard::check(&archive.xml)?;
         let options = roxmltree::ParsingOptions {
             nodes_limit: MAX_XML_NODES,
             ..Default::default()
@@ -61,8 +62,9 @@ fn read_paper(p: Node, landscape: bool) -> Result<Paper, Error> {
         std::mem::swap(&mut w, &mut h);
         (left, top, right, bottom) = (top, right, bottom, left);
     }
-    if w <= 0.0 || h <= 0.0 {
-        return Err(Error::Xml("the paper has no size".into()));
+    // Drawings of tiny labels are enlarged, and whatever is on them along with that.
+    if w < MIN_PAPER || h < MIN_PAPER {
+        return Err(Error::Xml("the paper is smaller than 1 mm".into()));
     }
     let printer = p.attribute("printerName").map(name);
     let auto_length = match p.attribute("autoLength") {

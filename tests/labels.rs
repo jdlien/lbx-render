@@ -1032,6 +1032,9 @@ fn emoji_are_pictures() {
     assert_eq!(pictures("\u{1f44d}\u{1f3fd}"), 1);
     assert_eq!(pictures("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}"), 1);
     assert_eq!(pictures("\u{1f1e8}\u{1f1e6}"), 1);
+    // Flags side by side, and half of one.
+    assert_eq!(pictures(&"\u{1f1e8}\u{1f1e6}".repeat(3)), 3);
+    assert_eq!(pictures("\u{1f1e8}\u{1f1e6}\u{1f1e8}"), 2);
     // As wide as it says: 20 pt, between two gaps of 10 pt.
     let d = draw("\u{1f600}", &Smiling);
     assert_eq!(d.warnings, []);

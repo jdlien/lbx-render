@@ -55,11 +55,13 @@ pub(crate) fn script(c: char) -> u32 {
     }
 }
 
-/// Whether a character changes the one before it, and so has to be in the same font.
-pub(crate) fn joins(before: char, c: char) -> bool {
+/// Whether a character changes the word before it, and so has to be in the same font. Two letters
+/// of a country make a flag.
+pub(crate) fn joins(word: &str, c: char) -> bool {
     let flag = |c| matches!(c, '\u{1f1e6}'..='\u{1f1ff}');
-    before == '\u{200d}'
-        || (flag(before) && flag(c))
+    let mut letters = word.chars();
+    word.ends_with('\u{200d}')
+        || (flag(c) && letters.next().is_some_and(flag) && letters.next().is_none())
         || matches!(c, '\u{200d}' | '\u{300}'..='\u{36f}' | '\u{1ab0}'..='\u{1aff}'
             | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{fe00}'..='\u{fe0f}'
             | '\u{fe20}'..='\u{fe2f}' | '\u{1f3fb}'..='\u{1f3ff}' | '\u{e0020}'..='\u{e007f}')
