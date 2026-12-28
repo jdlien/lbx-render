@@ -31,6 +31,7 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
     };
     if let Ok(label) = Label::parse(bytes) {
         label.to_svg(&Liberation, Mode::Screen);
+        label.texts(None);
         let now = DateTime {
             year: 2026,
             month: 12,

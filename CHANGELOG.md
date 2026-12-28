@@ -2,6 +2,11 @@
 
 Until 1.0, a new minor version can change the interface.
 
+## 0.12.2
+- Letters that a font lacks, such as Ω in Helsinki, come from another font. They were empty boxes, or nothing at all. The new warning `LettersReplaced` names both fonts, and `LettersMissing` is only for letters found nowhere.
+- `Label::texts` gives a label's words in reading order: text, dates, and what barcodes say.
+- `FontSource::find_letter` is where your own fonts can supply single letters. Without it, `find_other` is asked.
+
 ## 0.12.1
 - Labels with an automatic length are as long as what's on them. They were as long as the file says, which is often a whole metre. `Paper::auto_length` tells which labels those are, and `Drawing` has the real size.
 - UPC-E and ISBN codes take one or two more bars' room, as in P-touch Editor. That moves them a little if they aren't fixed at the left.

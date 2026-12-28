@@ -284,7 +284,7 @@ impl Canvas<'_> {
             strikeout: false,
             effect: Effect::None,
         };
-        let Some(run) = self.shape_text(&style, &code.text) else {
+        let Some(run) = self.shape_run(&style, &code.text) else {
             return;
         };
         let letters = &run.letters;
@@ -591,6 +591,17 @@ fn unescape<'a>(data: &'a str, fnc1: &str) -> Cow<'a, str> {
         }
     }
     out.into()
+}
+
+impl Barcode {
+    /// What it says when it's scanned, but for check digits.
+    pub(crate) fn words(&self) -> String {
+        let fnc1 = match self.protocol.as_str() {
+            "QRCODE" | "DATAMATRIX" | "PDF417" => FNC1_IN_WORDS,
+            _ => "",
+        };
+        unescape(&self.data, fnc1).into_owned()
+    }
 }
 
 /// A character's number in Windows' set for Western Europe, or 26 if it isn't in there.

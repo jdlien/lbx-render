@@ -1,7 +1,9 @@
 //! Finding fonts.
 
+use crate::limits::MAX_LOST_LETTERS;
 use crate::warning::{tidy, Warning};
 use skrifa::attribute::Style;
+use skrifa::outline::pen::ControlBoundsPen;
 use skrifa::string::StringId;
 use skrifa::{FontRef, MetadataProvider};
 use std::collections::{HashMap, HashSet};
@@ -101,6 +103,12 @@ pub trait FontSource: Send + Sync {
         None
     }
 
+    /// A font with a letter that the one for the text lacks. The letter is taken from it, and the
+    /// rest of the text isn't.
+    fn find_letter(&self, query: &FontQuery, _letter: char) -> Option<FontMatch> {
+        self.find_other(query)
+    }
+
     /// One of P-touch Editor's own drawings, such as `Frame45.rom`, for fancy borders. Without them
     /// those are left out, with a warning.
     fn artwork(&self, _name: &str) -> Option<Arc<dyn AsRef<[u8]> + Send + Sync>> {
@@ -113,6 +121,10 @@ pub(crate) struct Faces<'f> {
     source: &'f dyn FontSource,
     /// By query, and whether it's the other substitute.
     found: HashMap<(FontQuery, bool), Option<FontMatch>>,
+    /// Fonts that letters were taken from, by the query they were for.
+    helpers: Vec<(FontQuery, FontMatch)>,
+    /// Letters that no font has.
+    lost: HashSet<(FontQuery, char)>,
     /// Those that have been used, so their warnings have been given.
     used: HashSet<(FontQuery, bool)>,
 }
@@ -122,6 +134,8 @@ impl<'f> Faces<'f> {
         Faces {
             source,
             found: HashMap::new(),
+            helpers: vec![],
+            lost: HashSet::new(),
             used: HashSet::new(),
         }
     }
@@ -138,6 +152,26 @@ impl<'f> Faces<'f> {
             true => source.find_other(query),
         });
         found.clone()
+    }
+
+    /// Another font for one letter.
+    pub fn letter(&mut self, query: &FontQuery, letter: char) -> Option<FontMatch> {
+        let known = self.helpers.iter();
+        let known = known.filter(|(q, _)| q == query).map(|(_, m)| m);
+        if let Some(m) = known.into_iter().find(|m| draws(m, letter)) {
+            return Some(m.clone());
+        }
+        let key = (query.clone(), letter);
+        if self.lost.len() >= MAX_LOST_LETTERS || self.lost.contains(&key) {
+            return None;
+        }
+        let found = self.source.find_letter(query, letter);
+        let Some(m) = found.filter(|m| draws(m, letter)) else {
+            self.lost.insert(key);
+            return None;
+        };
+        self.helpers.push((query.clone(), m.clone()));
+        Some(m)
     }
 
     /// The face for some text, and the first time, what's wrong with it.
@@ -181,6 +215,50 @@ impl<'f> Faces<'f> {
         }
         (m, warnings)
     }
+}
+
+/// Whether a face has a letter, with something to see. Some have empty ones.
+pub(crate) fn draws(m: &FontMatch, letter: char) -> bool {
+    let Ok(face) = FontRef::from_index((*m.data).as_ref(), m.index) else {
+        return false;
+    };
+    let glyph = face.charmap().map(letter);
+    let glyph = glyph.and_then(|id| face.outline_glyphs().get(id));
+    glyph.is_some_and(|g| {
+        let mut ink = ControlBoundsPen::new();
+        crate::text::draw(&g, &mut ink);
+        ink.bounding_box().is_some()
+    })
+}
+
+/// The same letter under another number, which some fonts have instead.
+pub(crate) fn twin(letter: char) -> Option<char> {
+    const TWINS: [(char, char); 6] = [
+        // Greek letters, and the symbols that look like them: ohm, micro and increment.
+        ('\u{3a9}', '\u{2126}'),
+        ('\u{3bc}', '\u{b5}'),
+        ('\u{394}', '\u{2206}'),
+        // Angstrom and kelvin.
+        ('\u{c5}', '\u{212b}'),
+        ('K', '\u{212a}'),
+        // A hyphen that doesn't let lines break.
+        ('-', '\u{2011}'),
+    ];
+    TWINS.iter().find_map(|&(a, b)| match letter {
+        l if l == a => Some(b),
+        l if l == b => Some(a),
+        _ => None,
+    })
+}
+
+/// Characters that show nothing by themselves, in any font.
+pub(crate) fn is_invisible(c: char) -> bool {
+    c.is_whitespace()
+        || c.is_control()
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+            | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
+            | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// How many letters of the text a face doesn't have.
@@ -240,6 +318,47 @@ mod system {
     ];
 
     const NARROW: [&str; 2] = ["Arial Narrow", "Liberation Sans Narrow"];
+
+    /// Where to look for a letter that a font lacks.
+    const HELPERS: [&str; 15] = [
+        "Helvetica",
+        "Zapf Dingbats",
+        "Lucida Grande",
+        "Arial",
+        "Liberation Sans",
+        "DejaVu Sans",
+        "Noto Sans",
+        "Segoe UI",
+        "Segoe UI Symbol",
+        "Apple Symbols",
+        "Noto Sans Symbols",
+        "Noto Sans Symbols 2",
+        "Noto Sans Symbols2",
+        "Segoe UI Emoji",
+        "Arial Unicode MS",
+    ];
+
+    /// The same for Chinese, Japanese and Korean. These files are large.
+    const EASTERN: [&str; 12] = [
+        "Hiragino Sans",
+        "Yu Gothic",
+        "Meiryo",
+        "MS Gothic",
+        "Noto Sans CJK JP",
+        "Microsoft YaHei",
+        "Noto Sans CJK SC",
+        "Malgun Gothic",
+        "Apple SD Gothic Neo",
+        "Noto Sans CJK KR",
+        "Hiragino Sans GB",
+        "Arial Unicode MS",
+    ];
+
+    fn is_eastern(c: char) -> bool {
+        matches!(c, '\u{1100}'..='\u{11ff}' | '\u{2e80}'..='\u{9fff}' | '\u{a960}'..='\u{a97f}'
+            | '\u{ac00}'..='\u{d7ff}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ffef}'
+            | '\u{20000}'..='\u{3ffff}')
+    }
 
     /// Font files to hold on to between drawings. The largest system fonts pass this by themselves,
     /// and are read again for the next label.
@@ -406,6 +525,22 @@ mod system {
 
         fn find_other(&self, q: &FontQuery) -> Option<FontMatch> {
             stand_in(q).and_then(|_| self.substitute(q))
+        }
+
+        fn find_letter(&self, q: &FontQuery, letter: char) -> Option<FontMatch> {
+            let families: &[&str] = if is_eastern(letter) {
+                &EASTERN
+            } else {
+                &HELPERS
+            };
+            families.iter().find_map(|family| {
+                let near = FontQuery {
+                    family: family.to_string(),
+                    ..q.clone()
+                };
+                let found = self.load(pick(self.system(), &near)?, near.family)?;
+                draws(&found, letter).then_some(found)
+            })
         }
 
         fn artwork(&self, name: &str) -> Option<Arc<dyn AsRef<[u8]> + Send + Sync>> {

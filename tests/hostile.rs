@@ -119,6 +119,26 @@ fn odd_values_are_survived() {
 }
 
 #[test]
+fn words_of_crowded_labels_are_read_in_time() {
+    let object = |i: usize| {
+        let (x, y) = (i * 7919 % 997, i * 104_729 % 991);
+        format!(
+            r#"<text:text><pt:objectStyle x="{x}pt" y="{y}pt" width="9pt" height="9pt"/><text:ptFontInfo><text:logFont name="Arial"/><text:fontExt size="9pt"/></text:ptFontInfo><pt:data>{i}</pt:data></text:text>"#
+        )
+    };
+    for n in [400, 9_000] {
+        let (start, end) = LABEL.split_at(LABEL.find("<pt:objects>").unwrap() + 12);
+        let objects: String = (0..n).map(object).collect();
+        let end = &end[end.find("</pt:objects></style:sheet>").unwrap()..];
+        let xml = format!("{start}{objects}{end}");
+        let started = std::time::Instant::now();
+        let label = Label::parse(&zipped(xml.as_bytes(), &bmp())).unwrap();
+        assert_eq!(label.texts(None).len(), n);
+        assert!(started.elapsed().as_secs() < 5);
+    }
+}
+
+#[test]
 fn an_automatic_length_is_never_negative() {
     let auto = |s: &str| s.replace("<style:paper ", r#"<style:paper autoLength="true" "#);
     for margin in ["-400000pt", "-1pt", "0pt", "400000pt"] {

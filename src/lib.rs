@@ -44,6 +44,7 @@ mod symbol;
 mod table;
 mod text;
 mod warning;
+mod words;
 
 pub use archive::Error;
 pub use date::DateTime;
@@ -55,3 +56,4 @@ pub use font::{brother_line_metrics, FontMatch, FontQuery, FontSource, LineMetri
 pub use model::*;
 pub use svg::{Drawing, Mode};
 pub use warning::{Approximation, Missing, Warning};
+pub use words::{Source, Words};

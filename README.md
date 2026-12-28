@@ -45,6 +45,7 @@ for warning in &drawing.warnings {
 
 - **Fonts:** `SystemFonts` finds the installed ones. To bring your own, implement `FontSource`.
 - **Size:** take it from the `Drawing`. A label with an automatic length says nothing useful about it in the file.
+- **Words:** `label.texts(None)` gives the text, dates and barcode data in reading order, without drawing anything.
 - **Dates:** a label can show the day it's printed. `to_svg_at` takes the time from you, and `Drawing::shows_now` says if it was used.
 - **Turning the SVG into pixels:** [resvg](https://github.com/linebender/resvg) works well. Turn on its `raster-images` feature, or pictures are left out without an error.
 
@@ -60,7 +61,7 @@ for warning in &drawing.warnings {
 | | |
 |---|---|
 | **Size** | lengths that are fixed, or automatic: as long as what's on the label |
-| **Text** | sizes, bold, italics, underlines, outline, shadow, surround, alignment, wrapping, shrinking and stretching to a box, vertical text, text along a circle, dates and times |
+| **Text** | sizes, bold, italics, underlines, outline, shadow, surround, alignment, wrapping, shrinking and stretching to a box, vertical text, text along a circle, dates and times. Letters that a font lacks come from another, with a warning |
 | **Barcodes** | QR, DataMatrix, PDF417, Code 128, GS1-128, Code 39, Codabar, ITF, EAN, UPC, ISBN, POSTNET, Intelligent Mail |
 | **Shapes** | rectangles, ellipses, lines, arrows, polygons, dashes, dot patterns, tables, groups |
 | **Pictures** | PNG, BMP, JPEG and TIFF, in colour on screen and in greys in print |

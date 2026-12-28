@@ -758,6 +758,12 @@ fn letters_the_stand_in_lacks_come_from_the_other() {
     };
     assert_eq!(used("caf\u{e9} @ 5\u{20ac}"), [replaced("Nimbus Sans")]);
     assert_eq!(used("\u{141}\u{f3}d\u{17a}"), [replaced("Liberation Sans")]);
+    // Only a symbol comes from the other by itself.
+    let symbol = Warning::LettersReplaced {
+        font: "Nimbus Sans".into(),
+        used: "Liberation Sans".into(),
+    };
+    assert_eq!(used("5 k\u{3a9}"), [symbol, replaced("Nimbus Sans")]);
     // Neither has these, so it stays with the first.
     let missing = Warning::LettersMissing {
         font: "Nimbus Sans".into(),
@@ -865,4 +871,124 @@ fn odd_dates_are_survived() {
             "{v}"
         );
     }
+}
+
+/// Nimbus Sans, which has the letters of Western Europe, and Liberation Sans for other letters.
+#[cfg(feature = "nimbus")]
+struct Western;
+
+#[cfg(feature = "nimbus")]
+impl FontSource for Western {
+    fn find(&self, q: &FontQuery) -> Option<FontMatch> {
+        let mut found = nimbus_sans(&FontQuery {
+            family: "Helsinki".into(),
+            ..q.clone()
+        })?;
+        found.family = q.family.clone();
+        Some(found)
+    }
+    fn find_letter(&self, q: &FontQuery, letter: char) -> Option<FontMatch> {
+        assert!(!letter.is_ascii());
+        Liberation.find(q)
+    }
+}
+
+#[cfg(feature = "nimbus")]
+#[test]
+fn letters_a_font_lacks_come_from_another() {
+    let draw = |s: &str| {
+        let xml =
+            automatic(&text(s, 12.0, "FREE", "LEFT", "")).replace("Liberation Sans", "Some Sans");
+        Label::parse(&zipped(&xml, &[]))
+            .unwrap()
+            .to_svg(&Western, Mode::Screen)
+    };
+    let font = || "Some Sans".to_string();
+    let replaced = Warning::LettersReplaced {
+        font: font(),
+        used: "Liberation Sans".into(),
+    };
+    let missing = Warning::LettersMissing { font: font() };
+    assert_eq!(draw("4k \u{b5}").warnings, []);
+    // The Greek letter looks like the micro sign, which the font has.
+    let (greek, micro) = (draw("4\u{3bc}k"), draw("4\u{b5}k"));
+    assert_eq!(greek, micro);
+    // An ohm sign that it hasn't, under either number.
+    for ohm in ["4\u{3a9}k", "4\u{2126}k"] {
+        let d = draw(ohm);
+        assert_eq!(d.warnings, std::slice::from_ref(&replaced), "{ohm}");
+        assert!(d.width_mm > draw("4k").width_mm + 2.0, "{ohm}");
+    }
+    // One that neither has, and the other letters stay in their font.
+    let lost = draw("4\u{65e5}k").warnings;
+    assert_eq!(lost, std::slice::from_ref(&missing));
+    assert_eq!(draw("\u{65e5}\u{3a9}").warnings, [missing, replaced]);
+    // Things that never show aren't missing.
+    assert_eq!(draw("4\u{200b}k\u{feff}\u{a0}").warnings, []);
+}
+
+fn words(objects: &str) -> Vec<(String, Source)> {
+    let label = Label::parse(&label(objects, &[])).unwrap();
+    let words = label.texts(None).into_iter();
+    words.map(|w| (w.text, w.source)).collect()
+}
+
+#[test]
+fn words_come_in_reading_order() {
+    let at = |s: &str, x: f64, y: f64, w: f64, h: f64| {
+        text(s, 9.0, "FREE", "LEFT", "")
+            .replace(&frame(10.0, 10.0, 80.0, 40.0, ""), &frame(x, y, w, h, ""))
+    };
+    let code = |protocol: &str, data: &str, x: f64, y: f64, size: f64| {
+        format!(
+            r##"<barcode:barcode>{}</pt:objectStyle><barcode:barcodeStyle protocol="{protocol}" humanReadable="true"/><pt:data>{data}</pt:data></barcode:barcode>"##,
+            frame(x, y, size, size, "")
+        )
+    };
+    let read = |objects: &[String]| -> Vec<String> {
+        words(&objects.concat()).into_iter().map(|w| w.0).collect()
+    };
+    // A code on the left, and lines beside it that overlap a little. The last is drawn first.
+    let beside = [
+        at("three", 45.0, 30.0, 40.0, 13.0),
+        at("one", 48.0, 8.0, 40.0, 13.0),
+        code("QRCODE", "code", 5.0, 8.0, 36.0),
+        at("two", 44.0, 19.0, 40.0, 13.0),
+    ];
+    assert_eq!(read(&beside), ["code", "one", "two", "three"]);
+    // A table: row by row, though the cells of a row aren't quite level.
+    let table = [
+        at("d", 50.0, 30.0, 30.0, 10.0),
+        at("c", 10.0, 31.0, 30.0, 10.0),
+        at("b", 50.0, 11.0, 30.0, 10.0),
+        at("a", 10.0, 10.0, 30.0, 10.0),
+    ];
+    assert_eq!(read(&table), ["a", "b", "c", "d"]);
+    // Groups don't matter, and neither do things without words.
+    let group = format!(
+        "<pt:group>{}</pt:objectStyle><pt:objects>{}</pt:objects></pt:group>{}{}",
+        frame(5.0, 30.0, 80.0, 20.0, ""),
+        at("last", 10.0, 32.0, 30.0, 10.0),
+        at("  ", 10.0, 20.0, 30.0, 10.0),
+        at("first", 50.0, 8.0, 30.0, 10.0),
+    );
+    assert_eq!(read(&[group]), ["first", "last"]);
+}
+
+#[test]
+fn words_are_as_in_the_file() {
+    let lines = text("\u{3a9} one&#13;&#10;two", 9.0, "LONGTEXT", "LEFT", "");
+    assert_eq!(
+        words(&lines),
+        [("\u{3a9} one\ntwo".to_string(), Source::Text)]
+    );
+    let code = format!(
+        r##"<barcode:barcode>{}</pt:objectStyle><barcode:barcodeStyle protocol="QRCODE"/><pt:data>a\\b</pt:data></barcode:barcode>"##,
+        frame(5.0, 8.0, 40.0, 40.0, "")
+    );
+    let protocol = "QRCODE".to_string();
+    assert_eq!(
+        words(&code),
+        [("a\\b".to_string(), Source::Barcode { protocol })]
+    );
 }

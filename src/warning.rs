@@ -19,6 +19,9 @@ pub enum Warning {
     FontMissing { wanted: String },
     /// Letters this font doesn't have. They show as its empty box, or not at all.
     LettersMissing { font: String },
+    /// Letters this font doesn't have, taken from another. P-touch Editor does that too, but it can
+    /// choose another font.
+    LettersReplaced { font: String, used: String },
     /// Another font was used than the one the label asks for.
     FontReplaced { wanted: String, used: String },
     /// The font has no such face, so its nearest was used.
@@ -119,6 +122,9 @@ impl fmt::Display for Warning {
                 write!(f, "font {wanted} not found, text left out")
             }
             Warning::LettersMissing { font } => write!(f, "letters missing from font {font}"),
+            Warning::LettersReplaced { font, used } => {
+                write!(f, "letters missing from font {font}, used {used}")
+            }
             Warning::StyleMissing { font, bold, italic } => {
                 let style = match (bold, italic) {
                     (true, true) => "bold italic",

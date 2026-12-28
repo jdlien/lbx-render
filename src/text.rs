@@ -3,7 +3,7 @@
 //! Text is shaped once, in font units, and can then be measured at any size. Sizes are
 //! rounded at every step, so the `floor`s and `ceil`s here matter.
 
-use crate::font::{is_helsinki, FontMatch, FontQuery};
+use crate::font::{draws, is_helsinki, is_invisible, twin, FontMatch, FontQuery};
 use crate::model::*;
 use crate::svg::{Canvas, Limited};
 use crate::warning::{tidy, Approximation, Warning};
@@ -355,6 +355,83 @@ fn spaced(v: f64, percent: f64) -> f64 {
     v + (v * percent / 100.0).trunc()
 }
 
+fn query(style: &TextStyle) -> FontQuery {
+    FontQuery {
+        family: style.family.clone(),
+        bold: style.bold,
+        italic: style.italic,
+    }
+}
+
+/// Text in one font, and whether that has all its letters.
+fn shape(style: &TextStyle, font: FontMatch, s: &str, apart: bool) -> Option<(Run, bool)> {
+    let face = FontRef::from_index((*font.data).as_ref(), font.index).ok()?;
+    let metrics = face.metrics(Size::unscaled(), LocationRef::default());
+    let per_em = f64::from(metrics.units_per_em.max(1));
+
+    let mut buffer = UnicodeBuffer::new();
+    buffer.push_str(s);
+    buffer.guess_segment_properties();
+    let off = [b"kern", b"liga", b"clig"].map(|t| Feature::new(Tag::new(t), 0, ..));
+    let features = if apart { &off[..] } else { &[] };
+    let shaped = ShaperData::new(&face)
+        .shaper(&face)
+        .build()
+        .shape(buffer, features);
+    let outlines = face.outline_glyphs();
+    let (mut letters, mut whole) = (vec![], true);
+    for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
+        let id = GlyphId::new(info.glyph_id);
+        let c = s
+            .get(info.cluster as usize..)
+            .and_then(|s| s.chars().next());
+        let mut extent = Extent(None);
+        if let Some(g) = outlines.get(id) {
+            let _ = draw(&g, &mut extent);
+        }
+        // Some fonts have empty letters.
+        let empty = info.glyph_id == 0 || extent.0.is_none();
+        whole &= !empty || c.is_some_and(is_invisible);
+        letters.push(Letter {
+            id,
+            shift: f64::from(pos.x_offset),
+            advance: f64::from(pos.x_advance),
+            ink: extent.0,
+            space: c.is_some_and(char::is_whitespace),
+            breaks: c.is_some_and(|c| c.is_whitespace() || c == '-'),
+        });
+    }
+    // Lines go by the metrics Windows uses.
+    let windows = face
+        .os2()
+        .ok()
+        .map(|t| (f64::from(t.us_win_ascent()), f64::from(t.us_win_descent())))
+        .filter(|(a, d)| a + d > 0.0);
+    let (ascent, descent) = match (font.line, windows) {
+        (Some(l), _) => (l.ascent, l.descent),
+        (None, Some((a, d))) => (a / per_em, d / per_em),
+        (None, None) => (
+            f64::from(metrics.ascent) / per_em,
+            -f64::from(metrics.descent) / per_em,
+        ),
+    };
+    let widest = face.head().map_or(1.0, |h| {
+        (f64::from(h.x_max()) - f64::from(h.x_min())) / per_em
+    });
+    let run = Run {
+        style: style.clone(),
+        letters,
+        per_em,
+        average: f64::from(metrics.average_width.unwrap_or(0.0)),
+        ascent,
+        descent,
+        widest,
+        fixed_pitch: metrics.is_monospace,
+        font,
+    };
+    Some((run, whole))
+}
+
 impl Canvas<'_> {
     pub(crate) fn text(&mut self, t: &Text, r: Rect) {
         let paragraphs = self.paragraphs(t);
@@ -517,22 +594,80 @@ impl Canvas<'_> {
                 if parts.peek().is_some() {
                     out.push(Paragraph {
                         runs: std::mem::take(&mut runs),
-                        end: self.shape_text(style, ""),
+                        end: self.shape_run(style, ""),
                     });
                 }
             }
         }
         // Text can end in a line break, and the empty line after it has a height too.
         let end = match t.runs.last() {
-            Some((style, _)) if runs.is_empty() => self.shape_text(style, ""),
+            Some((style, _)) if runs.is_empty() => self.shape_run(style, ""),
             _ => None,
         };
         out.push(Paragraph { runs, end });
         out
     }
 
-    /// Helsinki has no kerning and no ligatures, so its stand-ins go without theirs.
-    pub(crate) fn shape_text(&mut self, style: &TextStyle, s: &str) -> Option<Run> {
+    /// Text of one style, with letters that its font lacks from others.
+    fn shape_text(&mut self, style: &TextStyle, s: &str) -> Vec<Run> {
+        let query = query(style);
+        // A substitute should have all the Latin letters, so that no word is a mix of two fonts.
+        let latin = |c: &char| matches!(c, '\u{c0}'..='\u{24f}' | '\u{1e00}'..='\u{1eff}');
+        let latin: String = s.chars().filter(latin).collect();
+        let (font, warnings) = self.faces.get(query.clone(), &latin);
+        warnings.into_iter().for_each(|w| self.warn(w));
+        let Some(font) = font else {
+            return vec![];
+        };
+        let apart = is_helsinki(&style.family);
+        let Some((run, whole)) = shape(style, font.clone(), s, apart) else {
+            return vec![];
+        };
+        if whole {
+            return vec![run];
+        }
+
+        // Pieces that each have one font: the text's own if there's no other.
+        let mut pieces: Vec<(Option<FontMatch>, String)> = vec![(None, String::new())];
+        let mut lost = false;
+        for c in s.chars() {
+            let (mut from, mut letter) = (None, c);
+            if !is_invisible(c) && !draws(&font, c) {
+                if let Some(twin) = twin(c).filter(|t| draws(&font, *t)) {
+                    letter = twin;
+                } else {
+                    from = self.faces.letter(&query, c);
+                    lost |= from.is_none();
+                }
+            }
+            let family = |m: &Option<FontMatch>| m.as_ref().map(|m| m.family.clone());
+            match pieces.last_mut() {
+                Some((last, piece)) if family(last) == family(&from) => piece.push(letter),
+                _ => pieces.push((from, letter.into())),
+            }
+        }
+        if lost {
+            self.warn(Warning::LettersMissing {
+                font: tidy(&font.family),
+            });
+        }
+        let mut runs = vec![];
+        for (other, piece) in pieces.into_iter().filter(|p| !p.1.is_empty()) {
+            if let Some(used) = &other {
+                self.warn(Warning::LettersReplaced {
+                    font: tidy(&font.family),
+                    used: tidy(&used.family),
+                });
+            }
+            let font = other.unwrap_or_else(|| font.clone());
+            runs.extend(shape(style, font, &piece, apart).map(|(run, _)| run));
+        }
+        runs
+    }
+
+    /// Text of one style, all in one font. Helsinki has no kerning and no ligatures, so its stand-ins
+    /// go without theirs.
+    pub(crate) fn shape_run(&mut self, style: &TextStyle, s: &str) -> Option<Run> {
         self.shape_with(style, s, is_helsinki(&style.family))
     }
 
@@ -542,81 +677,14 @@ impl Canvas<'_> {
     }
 
     fn shape_with(&mut self, style: &TextStyle, s: &str, apart: bool) -> Option<Run> {
-        let query = FontQuery {
-            family: style.family.clone(),
-            bold: style.bold,
-            italic: style.italic,
-        };
-        let (font, warnings) = self.faces.get(query, s);
+        let (font, warnings) = self.faces.get(query(style), s);
         warnings.into_iter().for_each(|w| self.warn(w));
-        let font = font?;
-        let face = FontRef::from_index((*font.data).as_ref(), font.index).ok()?;
-        let metrics = face.metrics(Size::unscaled(), LocationRef::default());
-        let per_em = f64::from(metrics.units_per_em.max(1));
-
-        let mut buffer = UnicodeBuffer::new();
-        buffer.push_str(s);
-        buffer.guess_segment_properties();
-        let off = [b"kern", b"liga", b"clig"].map(|t| Feature::new(Tag::new(t), 0, ..));
-        let features = if apart { &off[..] } else { &[] };
-        let shaped = ShaperData::new(&face)
-            .shaper(&face)
-            .build()
-            .shape(buffer, features);
-        let outlines = face.outline_glyphs();
-        let (mut letters, mut missing) = (vec![], false);
-        for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
-            let id = GlyphId::new(info.glyph_id);
-            let c = s
-                .get(info.cluster as usize..)
-                .and_then(|s| s.chars().next());
-            missing |= info.glyph_id == 0 && !c.is_some_and(char::is_control);
-            let mut extent = Extent(None);
-            if let Some(g) = outlines.get(id) {
-                let _ = draw(&g, &mut extent);
-            }
-            letters.push(Letter {
-                id,
-                shift: f64::from(pos.x_offset),
-                advance: f64::from(pos.x_advance),
-                ink: extent.0,
-                space: c.is_some_and(char::is_whitespace),
-                breaks: c.is_some_and(|c| c.is_whitespace() || c == '-'),
-            });
+        let family = font.as_ref().map(|f| tidy(&f.family));
+        let (run, whole) = shape(style, font?, s, apart)?;
+        if let Some(font) = family.filter(|_| !whole) {
+            self.warn(Warning::LettersMissing { font });
         }
-        if missing {
-            self.warn(Warning::LettersMissing {
-                font: tidy(&font.family),
-            });
-        }
-        // Lines go by the metrics Windows uses.
-        let windows = face
-            .os2()
-            .ok()
-            .map(|t| (f64::from(t.us_win_ascent()), f64::from(t.us_win_descent())))
-            .filter(|(a, d)| a + d > 0.0);
-        let (ascent, descent) = match (font.line, windows) {
-            (Some(l), _) => (l.ascent, l.descent),
-            (None, Some((a, d))) => (a / per_em, d / per_em),
-            (None, None) => (
-                f64::from(metrics.ascent) / per_em,
-                -f64::from(metrics.descent) / per_em,
-            ),
-        };
-        let widest = face.head().map_or(1.0, |h| {
-            (f64::from(h.x_max()) - f64::from(h.x_min())) / per_em
-        });
-        Some(Run {
-            style: style.clone(),
-            letters,
-            per_em,
-            average: f64::from(metrics.average_width.unwrap_or(0.0)),
-            ascent,
-            descent,
-            widest,
-            fixed_pitch: metrics.is_monospace,
-            font,
-        })
+        Some(run)
     }
 
     /// Draws letters of a run, with their origins at `x`.
