@@ -202,6 +202,20 @@ fn emoji_do_not_make_huge_drawings() {
 }
 
 #[test]
+fn a_file_without_a_list_of_objects_is_refused() {
+    let parse = |xml: &str| Label::parse(&zipped(xml.as_bytes(), &bmp()));
+    let stray = LABEL
+        .replace("<pt:objects>", "")
+        .replace("</pt:objects>", "");
+    assert!(matches!(parse(&stray), Err(Error::Xml(_))));
+    let start = LABEL.find("<pt:objects>").unwrap();
+    let end = LABEL.rfind("</pt:objects>").unwrap() + "</pt:objects>".len();
+    let empty = format!("{}<pt:objects/>{}", &LABEL[..start], &LABEL[end..]);
+    let drawn = parse(&empty).unwrap().to_svg(&Liberation, Mode::Screen);
+    assert_eq!(drawn.warnings, []);
+}
+
+#[test]
 fn paper_smaller_than_any_tape_is_refused() {
     let paper = |width: &str, length: &str, auto: bool| {
         let xml = LABEL

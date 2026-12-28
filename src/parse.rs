@@ -23,6 +23,8 @@ impl Label {
         let find = |name: &str| doc.descendants().find(|n| is(n, name));
 
         let paper = find("paper").ok_or_else(|| Error::Xml("no paper size".into()))?;
+        // Even empty labels have a list. Without one, whatever there is would be left out silently.
+        let objects = find("objects").ok_or_else(|| Error::Xml("no list of objects".into()))?;
         let landscape = paper.attribute("orientation") == Some("landscape");
         let mut reader = Reader {
             archive: &archive,
@@ -40,10 +42,7 @@ impl Label {
                     b.attribute("color"),
                 ),
             }),
-            objects: match find("objects") {
-                Some(o) => reader.objects(o, 0)?,
-                None => vec![],
-            },
+            objects: reader.objects(objects, 0)?,
         })
     }
 }

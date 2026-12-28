@@ -3,6 +3,7 @@
 Until 1.0, a new minor version can change the interface.
 
 ## Unreleased
+- A file without a list of objects is refused, as P-touch Editor does. It was drawn as an empty label, without a warning.
 - Needs roxmltree 0.21.3 or later. Older versions crash on elements nested deeply.
 
 ## 0.12.5
