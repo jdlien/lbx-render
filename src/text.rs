@@ -3,15 +3,18 @@
 //! Text is shaped once, in font units, and can then be measured at any size. Sizes are
 //! rounded at every step, so the `floor`s and `ceil`s here matter.
 
-use crate::font::{draws, is_helsinki, is_invisible, twin, FontMatch, FontQuery};
+use crate::font::{drawn_by, is_helsinki, is_invisible, twin, FontMatch, FontQuery};
 use crate::model::*;
+use crate::script::{joins, levels, reorder, script};
 use crate::svg::{Canvas, Limited};
 use crate::warning::{tidy, Approximation, Warning};
-use harfrust::{Feature, ShaperData, Tag, UnicodeBuffer};
+use harfrust::{Direction, Feature, ShaperData, Tag, UnicodeBuffer};
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlineGlyph, OutlinePen};
 use skrifa::raw::TableProvider;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 /// Kept clear at each end of a line, inside the box: one 180 dpi dot.
@@ -41,7 +44,10 @@ pub(crate) struct Letter {
 pub(crate) struct Run {
     style: TextStyle,
     font: FontMatch,
+    /// In the order they're read.
     pub letters: Vec<Letter>,
+    /// Odd if the letters go from right to left. See [`levels`].
+    level: u8,
     pub per_em: f64,
     /// The OS/2 table's xAvgCharWidth, in font units.
     pub average: f64,
@@ -51,6 +57,16 @@ pub(crate) struct Run {
     /// Width of the box that holds any letter of the font, as a fraction of the size.
     widest: f64,
     fixed_pitch: bool,
+}
+
+/// Scripts up to this one can share a run. See [`script`].
+const SIMPLE: u32 = 3;
+
+/// Text to be shaped in one go, and its font if that isn't the text's own.
+struct Part {
+    font: Option<FontMatch>,
+    script: u32,
+    text: String,
 }
 
 /// What the size in the file becomes.
@@ -112,7 +128,19 @@ struct Paragraph {
 /// Part of a paragraph: a run and the letters of it, by number.
 type Piece<'a> = (&'a Run, std::ops::Range<usize>);
 
+/// The letters of a piece, from left to right.
+fn seen<'a>((run, range): &Piece<'a>) -> Cow<'a, [Letter]> {
+    let letters = &run.letters[range.clone()];
+    if run.level % 2 == 0 {
+        letters.into()
+    } else {
+        letters.iter().rev().cloned().collect()
+    }
+}
+
 struct Line<'a> {
+    /// In the order they're read until the line is [`arrange`](Line::arrange)d, then from left to
+    /// right.
     pieces: Vec<Piece<'a>>,
     end: Option<&'a Run>,
     /// Broken to fit, so there's more of the paragraph below.
@@ -132,8 +160,34 @@ struct Measured {
 }
 
 impl Line<'_> {
-    fn letters(&self) -> impl Iterator<Item = &Letter> {
-        self.pieces.iter().flat_map(|(r, n)| &r.letters[n.clone()])
+    /// The letters, from left to right.
+    fn letters(&self) -> Vec<Letter> {
+        self.pieces
+            .iter()
+            .flat_map(|p| seen(p).into_owned())
+            .collect()
+    }
+
+    /// Puts the pieces in the order they're seen in. Spaces at the end of a line stay there.
+    fn arrange(&mut self) {
+        if self.pieces.iter().all(|p| p.0.level == 0) {
+            return;
+        }
+        let mut spaces = vec![];
+        while let Some((run, range)) = self.pieces.last_mut() {
+            let letters = &run.letters[range.clone()];
+            let n = letters.iter().rev().take_while(|l| l.space).count();
+            if n > 0 {
+                spaces.insert(0, (*run, range.end - n..range.end));
+                range.end -= n;
+            }
+            if range.start < range.end {
+                break;
+            }
+            self.pieces.pop();
+        }
+        reorder(&mut self.pieces, |p| p.0.level);
+        self.pieces.append(&mut spaces);
     }
 
     fn measure(&self, scale: Scale, char_space: f64) -> Measured {
@@ -146,13 +200,14 @@ impl Line<'_> {
             descent: 0.0,
         };
         let (mut pen, mut right) = (0.0, f64::MIN);
-        for (run, range) in &self.pieces {
+        for piece in &self.pieces {
+            let run = piece.0;
             // Each change of style starts on a whole unit.
             pen = up(pen);
             let k = run.size(scale) * scale.stretch / run.per_em;
             let extra = ((run.average * k).round() * char_space / 100.0).trunc();
             let (before, after) = run.margins(scale);
-            for l in &run.letters[range.clone()] {
+            for l in seen(piece).iter() {
                 // A space counts as ink as wide as itself. So does all of a fixed-pitch letter.
                 let (a, b) = match l.ink {
                     Some((a, b)) if !run.fixed_pitch => ((a * k).floor(), up((b - a) * k)),
@@ -210,7 +265,8 @@ impl<'a> Layout<'a> {
         }
         let lines: Vec<_> = lines
             .into_iter()
-            .map(|l| {
+            .map(|mut l| {
+                l.arrange();
                 let m = l.measure(scale, t.char_space);
                 (l, m)
             })
@@ -315,11 +371,21 @@ impl<'a> Columns<'a> {
                 width,
             };
             let mut column = empty();
-            for (run, l) in p
-                .runs
-                .iter()
-                .flat_map(|r| r.letters.iter().map(move |l| (r, l)))
-            {
+            let mut line = Line {
+                pieces: p.runs.iter().map(|r| (r, 0..r.letters.len())).collect(),
+                end: None,
+                wrapped: false,
+            };
+            line.arrange();
+            for (run, l) in line.pieces.into_iter().flat_map(|(run, range)| {
+                let letters = run.letters[range].iter();
+                let letters: Vec<_> = if run.level % 2 == 0 {
+                    letters.collect()
+                } else {
+                    letters.rev().collect()
+                };
+                letters.into_iter().map(move |l| (run, l))
+            }) {
                 let mut next = 0.0;
                 if let Some((last, _)) = column.letters.last() {
                     let h = last.height(scale);
@@ -363,14 +429,41 @@ fn query(style: &TextStyle) -> FontQuery {
     }
 }
 
+/// Text cut where its direction changes, given the level of each byte, and the level of each part.
+fn one_way<'a>(mut s: &'a str, levels: Option<&[u8]>) -> Vec<(&'a str, u8)> {
+    let Some(mut levels) = levels.filter(|_| !s.is_empty()) else {
+        return vec![(s, 0)];
+    };
+    let mut parts = vec![];
+    while let Some(level) = levels.first().copied().filter(|_| !s.is_empty()) {
+        let same = levels.iter().take_while(|l| **l == level).count();
+        let (part, rest) = s.split_at(same.min(s.len()));
+        parts.push((part, level));
+        (s, levels) = (rest, &levels[part.len()..]);
+    }
+    parts
+}
+
 /// Text in one font, and whether that has all its letters.
-fn shape(style: &TextStyle, font: FontMatch, s: &str, apart: bool) -> Option<(Run, bool)> {
+fn shape(
+    style: &TextStyle,
+    font: FontMatch,
+    s: &str,
+    apart: bool,
+    level: u8,
+) -> Option<(Run, bool)> {
     let face = FontRef::from_index((*font.data).as_ref(), font.index).ok()?;
     let metrics = face.metrics(Size::unscaled(), LocationRef::default());
     let per_em = f64::from(metrics.units_per_em.max(1));
 
     let mut buffer = UnicodeBuffer::new();
     buffer.push_str(s);
+    let backwards = level % 2 == 1;
+    buffer.set_direction(if backwards {
+        Direction::RightToLeft
+    } else {
+        Direction::LeftToRight
+    });
     buffer.guess_segment_properties();
     let off = [b"kern", b"liga", b"clig"].map(|t| Feature::new(Tag::new(t), 0, ..));
     let features = if apart { &off[..] } else { &[] };
@@ -401,6 +494,9 @@ fn shape(style: &TextStyle, font: FontMatch, s: &str, apart: bool) -> Option<(Ru
             breaks: c.is_some_and(|c| c.is_whitespace() || c == '-'),
         });
     }
+    if backwards {
+        letters.reverse();
+    }
     // Lines go by the metrics Windows uses.
     let windows = face
         .os2()
@@ -421,6 +517,7 @@ fn shape(style: &TextStyle, font: FontMatch, s: &str, apart: bool) -> Option<(Ru
     let run = Run {
         style: style.clone(),
         letters,
+        level,
         per_em,
         average: f64::from(metrics.average_width.unwrap_or(0.0)),
         ascent,
@@ -476,11 +573,21 @@ impl Canvas<'_> {
                     } else {
                         layout.width
                     };
-                    let gaps = x.len().saturating_sub(1);
-                    spread(&mut x, (room - m.width).floor(), gaps, |_| true);
+                    // Words that run from right to left stay together.
+                    let mut apart = vec![];
+                    for p in &line.pieces {
+                        let straight = p.0.level % 2 == 0;
+                        apart.extend(seen(p).iter().map(|l| straight || l.space));
+                    }
+                    apart.pop();
+                    let gaps = apart.iter().filter(|a| **a).count();
+                    let last = apart.len();
+                    spread(&mut x, (room - m.width).floor(), gaps, |i| {
+                        i < last && apart[i]
+                    });
                 }
                 Horizontal::Justify if line.wrapped => {
-                    let last = line.letters().collect::<Vec<_>>();
+                    let last = line.letters();
                     let words = last.iter().rposition(|l| !l.space).unwrap_or(0);
                     let gaps = last[..words].iter().filter(|l| l.space).count();
                     let room = r.w - 2.0 * EDGE + m.left - m.end;
@@ -495,10 +602,10 @@ impl Canvas<'_> {
                 _ => r.x + EDGE,
             };
             let mut x = x.into_iter().map(|x| start - m.left + x);
-            for (run, range) in &line.pieces {
-                let letters = &run.letters[range.clone()];
+            for piece in &line.pieces {
+                let letters = seen(piece);
                 let x: Vec<f64> = x.by_ref().take(letters.len()).collect();
-                self.run(run, letters, &x, y + m.ascent, layout.scale);
+                self.run(piece.0, &letters, &x, y + m.ascent, layout.scale);
             }
             y += pitch(m, t);
         }
@@ -584,21 +691,22 @@ impl Canvas<'_> {
     /// Splits styled text at its line breaks, and shapes it.
     fn paragraphs(&mut self, t: &Text) -> Vec<Paragraph> {
         let mut out = vec![];
-        let mut runs = vec![];
+        let mut parts = vec![];
         for (style, s) in &t.runs {
-            let mut parts = s.split('\n').peekable();
-            while let Some(part) = parts.next() {
-                if !part.is_empty() {
-                    runs.extend(self.shape_text(style, part));
+            let mut lines = s.split('\n').peekable();
+            while let Some(line) = lines.next() {
+                if !line.is_empty() {
+                    parts.push((style, line));
                 }
-                if parts.peek().is_some() {
+                if lines.peek().is_some() {
                     out.push(Paragraph {
-                        runs: std::mem::take(&mut runs),
+                        runs: self.shape_parts(&std::mem::take(&mut parts)),
                         end: self.shape_run(style, ""),
                     });
                 }
             }
         }
+        let runs = self.shape_parts(&parts);
         // Text can end in a line break, and the empty line after it has a height too.
         let end = match t.runs.last() {
             Some((style, _)) if runs.is_empty() => self.shape_run(style, ""),
@@ -608,42 +716,81 @@ impl Canvas<'_> {
         out
     }
 
-    /// Text of one style, with letters that its font lacks from others.
-    fn shape_text(&mut self, style: &TextStyle, s: &str) -> Vec<Run> {
-        let query = query(style);
+    /// A paragraph, cut where the direction changes. That goes by all of it, whatever its styles.
+    fn shape_parts(&mut self, parts: &[(&TextStyle, &str)]) -> Vec<Run> {
+        let text: String = parts.iter().map(|p| p.1).collect();
+        let levels = levels(&text);
+        let (mut runs, mut at) = (vec![], 0);
+        for (style, s) in parts {
+            for (part, level) in one_way(s, levels.as_ref().map(|l| &l[at..])) {
+                runs.extend(self.shape_text(style, part, level));
+            }
+            at += s.len();
+        }
+        runs
+    }
+
+    /// Text of one style and direction, with letters that its font lacks from others.
+    fn shape_text(&mut self, style: &TextStyle, s: &str, level: u8) -> Vec<Run> {
         // A substitute should have all the Latin letters, so that no word is a mix of two fonts.
         let latin = |c: &char| matches!(c, '\u{c0}'..='\u{24f}' | '\u{1e00}'..='\u{1eff}');
         let latin: String = s.chars().filter(latin).collect();
-        let (font, warnings) = self.faces.get(query.clone(), &latin);
+        let (font, warnings) = self.faces.get(query(style), &latin);
         warnings.into_iter().for_each(|w| self.warn(w));
         let Some(font) = font else {
             return vec![];
         };
         let apart = is_helsinki(&style.family);
-        let Some((run, whole)) = shape(style, font.clone(), s, apart) else {
+        let Some((run, whole)) = shape(style, font.clone(), s, apart, level) else {
             return vec![];
         };
-        if whole {
+        // Greek, Cyrillic and the like can be shaped along with Latin letters. The others can't.
+        let alone = |c: char| script(c) > SIMPLE;
+        let mixed = || {
+            let mut scripts = s.chars().map(script).filter(|k| *k > 0);
+            let first = scripts.next();
+            scripts.any(|k| Some(k) != first) && s.chars().any(alone)
+        };
+        if whole && !mixed() {
             return vec![run];
         }
 
-        // Pieces that each have one font: the text's own if there's no other.
-        let mut pieces: Vec<(Option<FontMatch>, String)> = vec![(None, String::new())];
-        let mut lost = false;
-        for c in s.chars() {
-            let (mut from, mut letter) = (None, c);
-            if !is_invisible(c) && !draws(&font, c) {
-                if let Some(twin) = twin(c).filter(|t| draws(&font, *t)) {
-                    letter = twin;
-                } else {
-                    from = self.faces.letter(&query, c);
-                    lost |= from.is_none();
-                }
-            }
+        let fonts = self.fonts(style, &font, s);
+        let mut pieces: Vec<Part> = vec![];
+        for (word, other) in fonts {
+            let k = word.chars().next().map_or(0, script);
             let family = |m: &Option<FontMatch>| m.as_ref().map(|m| m.family.clone());
             match pieces.last_mut() {
-                Some((last, piece)) if family(last) == family(&from) => piece.push(letter),
-                _ => pieces.push((from, letter.into())),
+                Some(p)
+                    if family(&p.font) == family(&other)
+                        && (k == 0
+                            || p.script == 0
+                            || k == p.script
+                            || k.max(p.script) <= SIMPLE) =>
+                {
+                    p.text += &word;
+                    p.script = p.script.max(k);
+                }
+                _ => pieces.push(Part {
+                    font: other,
+                    script: k,
+                    text: word,
+                }),
+            }
+        }
+        let (mut runs, mut lost) = (vec![], false);
+        for part in pieces {
+            let own = part.font.is_none();
+            if let Some(used) = &part.font {
+                self.warn(Warning::LettersReplaced {
+                    font: tidy(&font.family),
+                    used: tidy(&used.family),
+                });
+            }
+            let font = part.font.unwrap_or_else(|| font.clone());
+            if let Some((run, whole)) = shape(style, font, &part.text, apart, level) {
+                lost |= own && !whole;
+                runs.push(run);
             }
         }
         if lost {
@@ -651,18 +798,70 @@ impl Canvas<'_> {
                 font: tidy(&font.family),
             });
         }
-        let mut runs = vec![];
-        for (other, piece) in pieces.into_iter().filter(|p| !p.1.is_empty()) {
-            if let Some(used) = &other {
-                self.warn(Warning::LettersReplaced {
-                    font: tidy(&font.family),
-                    used: tidy(&used.family),
-                });
-            }
-            let font = other.unwrap_or_else(|| font.clone());
-            runs.extend(shape(style, font, &piece, apart).map(|(run, _)| run));
-        }
         runs
+    }
+
+    /// Text cut into letters, each with the marks that belong to it, and the font for it if that
+    /// isn't the text's own. All letters of a script are in one font, if one has them all.
+    fn fonts(
+        &mut self,
+        style: &TextStyle,
+        own: &FontMatch,
+        s: &str,
+    ) -> Vec<(String, Option<FontMatch>)> {
+        // Each with whether the text's own font has it.
+        let mut words: Vec<(String, bool)> = vec![];
+        let mut before = '\0';
+        for c in s.chars() {
+            match words.last_mut() {
+                Some((word, _)) if joins(before, c) => word.push(c),
+                _ => words.push((c.into(), true)),
+            }
+            before = c;
+        }
+        let kind = |word: &str| word.chars().next().map_or(0, script);
+        let has = drawn_by(own);
+        let mut lacking: HashMap<u32, String> = HashMap::new();
+        for (word, fine) in &mut words {
+            if word.chars().all(|c| has(c) || is_invisible(c)) {
+                continue;
+            }
+            let same = |c| twin(c).filter(|t| !has(c) && has(*t)).unwrap_or(c);
+            let twins: String = word.chars().map(same).collect();
+            // A font can have a letter with its mark, but not the mark alone.
+            let run = shape(style, own.clone(), &twins, false, 0);
+            if run.is_some_and(|(_, whole)| whole) {
+                *word = twins;
+            } else {
+                *fine = false;
+                *lacking.entry(kind(word)).or_default() += word;
+            }
+        }
+        let query = &query(style);
+        let mut chosen: HashMap<u32, FontMatch> = HashMap::new();
+        for k in lacking.into_keys().filter(|k| *k > 0) {
+            let all = words.iter().filter(|w| kind(&w.0) == k);
+            let all = all.flat_map(|w| w.0.chars()).collect();
+            chosen.extend(self.faces.letters(query, all).map(|m| (k, m)));
+        }
+        let fits = |m: &FontMatch, word: &str| {
+            let has = drawn_by(m);
+            word.chars().all(|c| has(c) || is_invisible(c))
+        };
+        words
+            .into_iter()
+            .map(|(word, fine)| {
+                let font = match chosen.get(&kind(&word)).filter(|m| fits(m, &word)) {
+                    Some(m) => Some(m.clone()),
+                    None if fine => None,
+                    None => {
+                        let other = self.faces.letters(query, word.clone());
+                        other.filter(|m| fits(m, &word))
+                    }
+                };
+                (word, font)
+            })
+            .collect()
     }
 
     /// Text of one style, all in one font. Helsinki has no kerning and no ligatures, so its stand-ins
@@ -679,12 +878,31 @@ impl Canvas<'_> {
     fn shape_with(&mut self, style: &TextStyle, s: &str, apart: bool) -> Option<Run> {
         let (font, warnings) = self.faces.get(query(style), s);
         warnings.into_iter().for_each(|w| self.warn(w));
-        let family = font.as_ref().map(|f| tidy(&f.family));
-        let (run, whole) = shape(style, font?, s, apart)?;
-        if let Some(font) = family.filter(|_| !whole) {
-            self.warn(Warning::LettersMissing { font });
+        let font = font?;
+        let mut runs = vec![];
+        let mut whole = true;
+        for (part, level) in one_way(s, levels(s).as_deref()) {
+            let (run, all) = shape(style, font.clone(), part, apart, level)?;
+            whole &= all;
+            runs.push(run);
         }
-        Some(run)
+        reorder(&mut runs, |r| r.level);
+        let letters = runs
+            .iter()
+            .flat_map(|r| seen(&(r, 0..r.letters.len())).into_owned());
+        let letters = letters.collect();
+        if !whole {
+            self.warn(Warning::LettersMissing {
+                font: tidy(&font.family),
+            });
+        }
+        // They're in the order they're seen in now.
+        let run = runs.into_iter().next()?;
+        Some(Run {
+            letters,
+            level: 0,
+            ..run
+        })
     }
 
     /// Draws letters of a run, with their origins at `x`.

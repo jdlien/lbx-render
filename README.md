@@ -61,7 +61,7 @@ for warning in &drawing.warnings {
 | | |
 |---|---|
 | **Size** | lengths that are fixed, or automatic: as long as what's on the label |
-| **Text** | sizes, bold, italics, underlines, outline, shadow, surround, alignment, wrapping, shrinking and stretching to a box, vertical text, text along a circle, dates and times. Letters that a font lacks come from another, with a warning |
+| **Text** | sizes, bold, italics, underlines, outline, shadow, surround, alignment, wrapping, shrinking and stretching to a box, vertical text, text along a circle, dates and times. Hebrew, Arabic and other scripts. Letters that a font lacks come from another, with a warning |
 | **Barcodes** | QR, DataMatrix, PDF417, Code 128, GS1-128, Code 39, Codabar, ITF, EAN, UPC, ISBN, POSTNET, Intelligent Mail |
 | **Shapes** | rectangles, ellipses, lines, arrows, polygons, dashes, dot patterns, tables, groups |
 | **Pictures** | PNG, BMP, JPEG and TIFF, in colour on screen and in greys in print |
@@ -71,7 +71,7 @@ for warning in &drawing.warnings {
 
 ## How close it is
 
-[`tests/made`](tests/made) has 218 labels made up for this purpose, each beside P-touch Editor's own print of it. `cargo test` draws them all again and compares their sizes and every dot. In 202 of them, at least 99% of the ink is within one dot, and the worst reaches 85%.
+[`tests/made`](tests/made) has 230 labels made up for this purpose, each beside P-touch Editor's own print of it. `cargo test` draws them all again and compares their sizes and every dot. In 214 of them, at least 99% of the ink is within one dot, and the worst reaches 85%.
 
 Known differences:
 
@@ -80,6 +80,7 @@ Known differences:
 - Wrapped text sometimes breaks at another word.
 - Letters squeezed to go along a circle, or going along an ellipse, can be a few dots off, with a warning.
 - Names of months are always in English.
+- Along a curve, numbers beside Hebrew or Arabic are drawn the right way round. P-touch Editor turns "42" into "24" there.
 - On printers with 203 dots per inch, barcodes can sit one dot off.
 - Without the font a label asks for, a similar one is used, with a warning. For Helsinki, which many labels use and only P-touch Editor has, that's a Nimbus Sans changed to match it.
 

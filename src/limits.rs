@@ -8,7 +8,7 @@ pub const MAX_ENTRIES: usize = 1024;
 pub const MAX_XML_NODES: u32 = 500_000;
 pub const MAX_OBJECTS: usize = 10_000;
 pub const MAX_GROUP_DEPTH: usize = 16;
-/// Characters across the whole label.
+/// Bytes of text across the whole label.
 pub const MAX_TEXT: usize = 50_000;
 /// All the pictures on one label together, counting repeats.
 pub const MAX_LABEL_PIXELS: u64 = 64_000_000;

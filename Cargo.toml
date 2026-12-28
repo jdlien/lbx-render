@@ -1,6 +1,6 @@
 [package]
 name = "lbx-render"
-version = "0.12.2"
+version = "0.12.3"
 edition = "2021"
 rust-version = "1.90"
 # The code is MIT. OFL-1.1 is for the fonts in `fonts`.
@@ -34,6 +34,7 @@ qrcode = { version = "0.14", default-features = false }
 resvg = { version = "0.47", default-features = false, features = ["raster-images"], optional = true }
 roxmltree = "0.21"
 skrifa = "0.40"
+unicode-bidi = { version = "0.3", default-features = false, features = ["hardcoded-data"] }
 zip = { version = "9.8", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]

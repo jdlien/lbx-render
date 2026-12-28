@@ -38,6 +38,7 @@ mod printer;
 mod qr;
 #[cfg(feature = "system-fonts")]
 mod resource;
+mod script;
 mod shape;
 mod svg;
 mod symbol;

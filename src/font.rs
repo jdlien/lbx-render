@@ -154,19 +154,51 @@ impl<'f> Faces<'f> {
         found.clone()
     }
 
-    /// Another font for one letter.
-    pub fn letter(&mut self, query: &FontQuery, letter: char) -> Option<FontMatch> {
-        let known = self.helpers.iter();
-        let known = known.filter(|(q, _)| q == query).map(|(_, m)| m);
-        if let Some(m) = known.into_iter().find(|m| draws(m, letter)) {
-            return Some(m.clone());
+    /// The other font that has the most of these letters. `None` if there's none with any.
+    pub fn letters(&mut self, query: &FontQuery, mut letters: String) -> Option<FontMatch> {
+        letters.retain(|c| !is_invisible(c));
+        let mut best: Option<(usize, FontMatch)> = None;
+        let mut known: Vec<FontMatch> = self.helpers_for(query).cloned().collect();
+        let all = letters.chars().count();
+        // Letters that none of the fonts so far has.
+        let mut rest = letters.clone();
+        loop {
+            for m in known.drain(..) {
+                let has = drawn_by(&m);
+                let n = letters.chars().filter(|c| has(*c)).count();
+                rest.retain(|c| !has(c));
+                drop(has);
+                if n > best.as_ref().map_or(0, |b| b.0) {
+                    best = Some((n, m));
+                }
+            }
+            if best.as_ref().is_some_and(|b| b.0 == all) {
+                break;
+            }
+            let Some(next) = rest.chars().next() else {
+                break;
+            };
+            match self.letter(query, next) {
+                Some(m) => known.push(m),
+                None => rest.retain(|c| c != next),
+            }
         }
+        best.map(|b| b.1)
+    }
+
+    fn helpers_for<'a>(&'a self, query: &'a FontQuery) -> impl Iterator<Item = &'a FontMatch> {
+        let known = self.helpers.iter();
+        known.filter(move |(q, _)| q == query).map(|(_, m)| m)
+    }
+
+    /// Another font for one letter that none of the helpers has.
+    fn letter(&mut self, query: &FontQuery, letter: char) -> Option<FontMatch> {
         let key = (query.clone(), letter);
         if self.lost.len() >= MAX_LOST_LETTERS || self.lost.contains(&key) {
             return None;
         }
         let found = self.source.find_letter(query, letter);
-        let Some(m) = found.filter(|m| draws(m, letter)) else {
+        let Some(m) = found.filter(|m| drawn_by(m)(letter)) else {
             self.lost.insert(key);
             return None;
         };
@@ -217,18 +249,20 @@ impl<'f> Faces<'f> {
     }
 }
 
-/// Whether a face has a letter, with something to see. Some have empty ones.
-pub(crate) fn draws(m: &FontMatch, letter: char) -> bool {
-    let Ok(face) = FontRef::from_index((*m.data).as_ref(), m.index) else {
-        return false;
-    };
-    let glyph = face.charmap().map(letter);
-    let glyph = glyph.and_then(|id| face.outline_glyphs().get(id));
-    glyph.is_some_and(|g| {
-        let mut ink = ControlBoundsPen::new();
-        crate::text::draw(&g, &mut ink);
-        ink.bounding_box().is_some()
-    })
+/// Tells whether a face has a letter, with something to see. Some have empty ones.
+pub(crate) fn drawn_by(m: &FontMatch) -> impl Fn(char) -> bool + '_ {
+    let face = FontRef::from_index((*m.data).as_ref(), m.index).ok();
+    let face = face.map(|f| (f.charmap(), f.outline_glyphs()));
+    move |letter| {
+        let glyph = face
+            .as_ref()
+            .and_then(|(map, outlines)| outlines.get(map.map(letter)?));
+        glyph.is_some_and(|g| {
+            let mut ink = ControlBoundsPen::new();
+            crate::text::draw(&g, &mut ink);
+            ink.bounding_box().is_some()
+        })
+    }
 }
 
 /// The same letter under another number, which some fonts have instead.
@@ -539,7 +573,8 @@ mod system {
                     ..q.clone()
                 };
                 let found = self.load(pick(self.system(), &near)?, near.family)?;
-                draws(&found, letter).then_some(found)
+                let has = drawn_by(&found)(letter);
+                has.then_some(found)
             })
         }
 

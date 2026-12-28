@@ -2,6 +2,11 @@
 
 Until 1.0, a new minor version can change the interface.
 
+## 0.12.3
+- Hebrew and Arabic come out in the right order, also in a line with Latin words and numbers. A number could be drawn backwards, or on the wrong side of a word. Lines start at the left, as in P-touch Editor.
+- Different scripts in one text are shaped separately, so Arabic letters join next to Latin ones.
+- If a font lacks some letters of a script, one other font supplies all of them, where there's one that can.
+
 ## 0.12.2
 - Letters that a font lacks, such as Ω in Helsinki, come from another font. They were empty boxes, or nothing at all. The new warning `LettersReplaced` names both fonts, and `LettersMissing` is only for letters found nowhere.
 - `Label::texts` gives a label's words in reading order: text, dates, and what barcodes say.
