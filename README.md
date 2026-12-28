@@ -14,7 +14,7 @@ A Rust library and a small command-line tool. No Brother software is needed, and
 ## Try it
 
 ```sh
-cargo install --git https://github.com/jdlien/lbx-render --features cli
+cargo install --git https://github.com/jdlien/lbx-render lbx-render --features cli
 
 lbx2svg label.lbx               # writes label.svg
 lbx2svg --png 300 label.lbx     # writes label.png, 300 dots per inch
