@@ -26,7 +26,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
       - run: cargo test --release --all-features
       - run: cargo test --release --no-default-features
@@ -37,7 +37,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # The oldest Rust this supports, so new lints don't break the build.
       - run: rustup toolchain install 1.90 --profile minimal --no-self-update --component clippy,rustfmt && rustup default 1.90
       - run: cargo fmt --check
